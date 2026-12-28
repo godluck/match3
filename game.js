@@ -1,5 +1,67 @@
 // Match-3 Tactics — turn-based match-3 vs enemy waves.
 // Rendering: PixiJS on WebGL. No build step: open index.html.
+
+// ---- i18n: browser language by default, ?lang=xx or localStorage override ----
+const LANGS = {
+  en: 'English', zh: '中文', es: 'Español', ja: '日本語', ko: '한국어',
+};
+const STRINGS = {
+  en: {
+    makeMatch: 'make a match', wave: 'Wave', hp: 'HP', chain: 'Chain x',
+    gameOver: 'GAME OVER', reached: 'You reached wave', restart: 'Click to restart',
+    skillBag: 'Skill bag', close: 'Close', autoOn: 'Auto: on', autoOff: 'Auto: off',
+    bagHint: 'Drag a skill onto a color slot below the board (or tap a skill, then a slot). Slots charge from their own color\'s tiles.',
+    help1: 'Drag a tile toward any of 8 neighbors (or click two tiles) to swap. Match 3+ in a row — horizontal, vertical, or diagonal. Matches recalculate with every move: drag a tile out of its match and the match breaks.',
+    help2: 'The 10s timer starts only after your first match — take your time finding it. After that, a failed swap ends your turn on the spot: one where the moved tiles match nothing new and don\'t stay in a match. Cleared tiles charge the 5 color slots (keys 1–5). Open the Skill bag and drag skills onto the color slots at the bottom of the board. Click an enemy to target it — match damage hits it first.',
+    help3: 'each cleared tile deals 1 damage, times the wave bonus (×1 at wave 1, +0.5 per wave), times the combo bonus (×1 on the first clear, +0.1 per cascade round). A match of exactly 4 hits 2 enemies; 5 or more hits all enemies. Skills are only clickable before your first match (while the timer isn\'t running). Board skills (blast, wipe, quake, bolt, meteor) resolve right away as a free move and reset your timer to a full 10s.',
+    damage: 'Damage:',
+  },
+  zh: {
+    makeMatch: '消除一组', wave: '波次', hp: '生命', chain: '连锁 x',
+    gameOver: '游戏结束', reached: '你到达了第', restart: '波 — 点击重新开始',
+    skillBag: '技能包', close: '关闭', autoOn: '自动: 开', autoOff: '自动: 关',
+    bagHint: '把技能拖到棋盘下方的颜色槽上（或点技能再点槽）。槽从对应颜色的方块充能。',
+    help1: '拖动方块到8个方向的相邻位置（或点两个方块）来交换。横、竖或斜线连成3个以上即可消除。每次移动后消除组合会重新计算：把方块拖出组合，组合就会断开。',
+    help2: '10秒计时只在你首次消除后才开始——慢慢找。之后，交换失败会立刻结束回合：移动的方块既没有形成新组合，也不在原有组合中。消除的方块为5个颜色槽充能（按键1–5）。打开技能包，把技能拖到棋盘下方的颜色槽上。点击敌人可设为优先目标——消除伤害优先打它。',
+    help3: '每个消除的方块造成1点伤害，乘以波次加成（第1波×1，每波+0.5），乘以连锁加成（首次消除×1，每次连锁+0.1）。恰好4连打2个敌人；5连以上打所有敌人。技能只能在首次消除前（计时未启动时）使用。棋盘技能（爆破、清色、地震、闪电、陨石）立即生效，不消耗回合，并把计时重置为10秒。',
+    damage: '伤害：',
+  },
+  es: {
+    makeMatch: 'haz una combinación', wave: 'Ola', hp: 'PV', chain: 'Cadena x',
+    gameOver: 'FIN DEL JUEGO', reached: 'Llegaste a la ola', restart: 'Toca para reiniciar',
+    skillBag: 'Bolsa de habilidades', close: 'Cerrar', autoOn: 'Auto: sí', autoOff: 'Auto: no',
+    bagHint: 'Arrastra una habilidad a una ranura de color debajo del tablero (o toca una habilidad, luego una ranura). Las ranuras se cargan con las fichas de su color.',
+    help1: 'Arrastra una ficha hacia cualquiera de los 8 vecinos (o toca dos fichas) para intercambiar. Combina 3+ en fila — horizontal, vertical o diagonal. Las combinaciones se recalculan con cada movimiento: saca una ficha de su combinación y se rompe.',
+    help2: 'El temporizador de 10s solo empieza tras tu primera combinación — tómate tu tiempo. Después, un intercambio fallido termina tu turno al instante: uno donde las fichas movidas no combinan nada nuevo y no quedan en una combinación. Las fichas eliminadas cargan las 5 ranuras de color (teclas 1–5). Abre la Bolsa de habilidades y arrastra habilidades a las ranuras de color debajo del tablero. Toca un enemigo para fijarlo como objetivo — el daño de combinación lo golpea primero.',
+    help3: 'cada ficha eliminada hace 1 de daño, por el bonus de ola (×1 en ola 1, +0.5 por ola), por el bonus de cadena (×1 en la primera eliminación, +0.1 por ronda de cascada). Una combinación de exactamente 4 golpea a 2 enemigos; 5 o más golpea a todos. Las habilidades solo se pueden usar antes de tu primera combinación (mientras el temporizador no corre). Las habilidades de tablero (explosión, limpieza, terremoto, rayo, meteoro) se resuelven al instante como movimiento gratis y reinician tu temporizador a 10s.',
+    damage: 'Daño:',
+  },
+  ja: {
+    makeMatch: 'マッチさせよう', wave: 'ウェーブ', hp: 'HP', chain: 'チェイン x',
+    gameOver: 'ゲームオーバー', reached: 'ウェーブ', restart: 'に到達 — タップで再開',
+    skillBag: 'スキルバッグ', close: '閉じる', autoOn: 'オート: オン', autoOff: 'オート: オフ',
+    bagHint: 'スキルを盤面下のカラースロットにドラッグ（またはスキルをタップしてからスロットをタップ）。スロットは自分の色のタイルでチャージされます。',
+    help1: 'タイルを8方向の隣にドラッグ（または2つのタイルをタップ）して入れ替え。横・縦・斜めに3つ以上揃えてマッチ。マッチは移動ごとに再計算されます：タイルをマッチから外すとマッチが壊れます。',
+    help2: '10秒タイマーは最初のマッチ後にのみ開始——じっくり探せます。その後、失敗した入れ替えは即座にターン終了：動かしたタイルが新しいマッチを作らず、既存のマッチにも残らない場合。消したタイルは5つのカラースロットをチャージ（キー1–5）。スキルバッグを開いてスキルを盤面下のカラースロットにドラッグ。敵をタップするとターゲットに——マッチダメージが優先的に当たります。',
+    help3: '消したタイル1枚につき1ダメージ、ウェーブボーナス（ウェーブ1で×1、ウェーブごとに+0.5）、チェインボーナス（最初の消去で×1、カスケードごとに+0.1）を乗算。ちょうど4マッチは敵2体に、5マッチ以上は敵全体にヒット。スキルは最初のマッチ前（タイマー未始動時）のみ使用可能。盤面スキル（ブラスト、ワイプ、クエイク、ボルト、メテオ）は即座に解決されフリームーブとして扱われ、タイマーが10秒にリセットされます。',
+    damage: 'ダメージ：',
+  },
+  ko: {
+    makeMatch: '매치하세요', wave: '웨이브', hp: 'HP', chain: '체인 x',
+    gameOver: '게임 오버', reached: '웨이브', restart: '도달 — 탭하여 재시작',
+    skillBag: '스킬 가방', close: '닫기', autoOn: '자동: 켜짐', autoOff: '자동: 꺼짐',
+    bagHint: '스킬을 보드 아래 색상 슬롯에 드래그하세요 (또는 스킬을 탭한 후 슬롯을 탭). 슬롯은 자기 색 타일로 충전됩니다.',
+    help1: '타일을 8방향 이웃으로 드래그(또는 두 타일을 탭)하여 교환. 가로, 세로 또는 대각선으로 3개 이상 매치. 매치는 매 이동마다 재계산됩니다: 타일을 매치에서 빼면 매치가 깨집니다.',
+    help2: '10초 타이머는 첫 매치 후에만 시작됩니다 — 천천히 찾으세요. 그 후 실패한 교환은 즉시 턴을 종료합니다: 움직인 타일이 새 매치를 만들지도 기존 매치에 남지도 않는 경우. 제거된 타일은 5개 색상 슬롯을 충전합니다 (키 1–5). 스킬 가방을 열어 스킬을 보드 아래 색상 슬롯에 드래그하세요. 적을 탭하면 타겟으로 지정 — 매치 데미지가 먼저 적중합니다.',
+    help3: '제거된 타일당 1 데미지, 웨이브 보너스(웨이브 1에서 ×1, 웨이브당 +0.5), 체인 보너스(첫 제거에서 ×1, 캐스케이드 라운드당 +0.1)를 곱합니다. 정확히 4매치는 적 2명을, 5매치 이상은 모든 적을 공격합니다. 스킬은 첫 매치 전(타이머 미작동 시)에만 사용 가능. 보드 스킬(블라스트, 와이프, 퀘이크, 볼트, 메테오)은 즉시 해결되며 프리 무브로 취급되어 타이머가 10초로 리셋됩니다.',
+    damage: '데미지:',
+  },
+};
+let lang = new URLSearchParams(location.search).get('lang')
+  || localStorage.getItem('match3-lang')
+  || (navigator.language || 'en').slice(0, 2);
+if (!STRINGS[lang]) lang = 'en';
+const t = k => STRINGS[lang][k] || STRINGS.en[k] || k;
 //
 // Turn flow: the turn waits untimed until the player's first match, which arms
 // a 10s timer. Chain matches (8-direction swaps, matches in any direction);
@@ -365,7 +427,7 @@ async function resolveMarks() {
   while (markedSet.size > 0) {
     rounds++;
     const fast = rounds > 1; // cascades run long (sim.js), so play them snappy
-    if (fast) floatText(280, BOARD_Y + 30, 'Chain x' + rounds, 0xcc99ff, 26, 1.8);
+    if (fast) floatText(280, BOARD_Y + 30, t('chain') + rounds, 0xcc99ff, 26, 1.8);
     const runs = findRuns(); // match-size targeting, captured before clearing
     const keys = [...markedSet];
     markedSet.clear();
@@ -589,7 +651,7 @@ function spawnWave() {
     enemies.push({ hp, shownHp: hp, maxHp: hp, atk: 5 + wave, cd: 2 + (i % 2), maxCd: 2 + (i % 2), spawnedAt: performance.now() });
   }
   rebuildEnemyUI();
-  if (phase !== 'init') floatText(280, 400, 'Wave ' + wave, 0xffd700, 48, 1.6);
+  if (phase !== 'init') floatText(280, 400, t('wave') + ' ' + wave, 0xffd700, 48, 1.6);
 }
 
 async function enemyPhase() {
@@ -735,7 +797,7 @@ let auto = false;
 const autoBtn = document.getElementById('autoBtn');
 autoBtn.onclick = () => {
   auto = !auto;
-  autoBtn.textContent = `Auto: ${auto ? 'on' : 'off'}`;
+  autoBtn.textContent = auto ? t('autoOn') : t('autoOff');
 };
 setInterval(() => {
   if (!auto || phase !== 'player' || swapping) return;
@@ -768,8 +830,8 @@ function updateHUD() {
   hpBar.clear();
   hpBar.beginFill(0x442222).drawRect(12, 34, 220, 10).endFill();
   hpBar.beginFill(0x66dd66).drawRect(12, 34, 220 * Math.max(0, playerHP) / 100, 10).endFill();
-  hpText.text = `HP ${Math.max(0, playerHP)}${playerShield > 0 ? ` (+${playerShield})` : ''}`;
-  waveText.text = `Wave ${wave}  x${Math.round(dmgMult() * 10) / 10}`;
+  hpText.text = `${t('hp')} ${Math.max(0, playerHP)}${playerShield > 0 ? ` (+${playerShield})` : ''}`;
+  waveText.text = `${t('wave')} ${wave}  x${Math.round(dmgMult() * 10) / 10}`;
   rebuildSkills();
 }
 
@@ -779,7 +841,7 @@ function drawTimer() {
   if (!timerRunning) {
     // Untimed planning phase: the 10s only start after the first match.
     timerBar.beginFill(0x3498db).drawRect(12, 48, 440, 8).endFill();
-    timeText.text = 'make a match';
+    timeText.text = t('makeMatch');
     return;
   }
   timerBar.beginFill(0x333355).drawRect(12, 48, 440, 8).endFill();
@@ -917,9 +979,9 @@ function gameOver() {
   const bg = new PIXI.Graphics();
   bg.beginFill(0x000000, 0.75).drawRect(0, 0, 560, 800).endFill();
   g.addChild(bg);
-  const t1 = new PIXI.Text('GAME OVER', { fontFamily: 'Arial', fontSize: 42, fontWeight: 'bold', fill: 0xff5555 });
+  const t1 = new PIXI.Text(t('gameOver'), { fontFamily: 'Arial', fontSize: 42, fontWeight: 'bold', fill: 0xff5555 });
   t1.anchor.set(0.5); t1.x = 280; t1.y = 360;
-  const t2 = new PIXI.Text(`You reached wave ${wave}\nClick to restart`, { fontFamily: 'Arial', fontSize: 18, fill: 0xffffff, align: 'center' });
+  const t2 = new PIXI.Text(`${t('reached')} ${wave}\n${t('restart')}`, { fontFamily: 'Arial', fontSize: 18, fill: 0xffffff, align: 'center' });
   t2.anchor.set(0.5); t2.x = 280; t2.y = 420;
   g.addChild(t1, t2);
   g.eventMode = 'static';

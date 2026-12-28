@@ -18,39 +18,47 @@
   </script>
 </head>
 <body>
+  <div id="topBar">
+    <select id="langSel"></select>
+  </div>
   <div id="game"></div>
-  <button id="bagBtn" type="button">Skill bag</button>
-  <button id="autoBtn" type="button">Auto: off</button>
-  <div id="help">
-    Drag a tile toward any of 8 neighbors (or click two tiles) to swap.
-    Match 3+ in a row — horizontal, vertical, or diagonal. Matches recalculate
-    with every move: drag a tile out of its match and the match breaks.<br>
-    The 10s timer starts only after your first match — take your time finding it.
-    After that, a failed swap ends your turn on the spot: one where the moved
-    tiles match nothing new and don't stay in a match. Cascade clears count half.
-    Cleared tiles charge the 5 color slots (keys 1–5). Open the Skill bag and
-    drag skills onto the color slots at the bottom of the board.
-    Click an enemy to target it — match damage hits it first.
-  </div>
-  <div id="help">
-    <b>Damage:</b> each cleared tile deals 1 damage, times the wave bonus
-    (&times;1 at wave 1, +0.5 per wave), times the combo bonus (&times;1 on
-    the first clear, +0.1 per cascade round). A match of exactly 4 hits 2
-    enemies; 5 or more hits all enemies. Skills are only clickable before
-    your first match (while the timer isn't running). Board skills (blast,
-    wipe, quake, bolt, meteor) resolve right away as a free move and reset
-    your timer to a full 10s.
-  </div>
+  <button id="bagBtn" type="button"></button>
+  <button id="autoBtn" type="button"></button>
+  <div id="help"></div>
+  <div id="help2"></div>
   <div id="bag" class="hidden">
     <div id="bagPanel">
-      <h3>Skill bag</h3>
-      <p>Drag a skill onto a color slot below the board (or tap a skill, then a slot). Slots charge from their own color's tiles.</p>
+      <h3 id="bagTitle"></h3>
+      <p id="bagHint"></p>
       <div id="skillList"></div>
       <div id="slotRow" class="hidden"></div>
-      <button id="bagClose" type="button">Close</button>
+      <button id="bagClose" type="button"></button>
     </div>
   </div>
   <script src="pixi.min.js"></script>
   <script src="game.js"></script>
+  <script>
+    // Fill the language selector and static HTML text from game.js's STRINGS.
+    (() => {
+      const sel = document.getElementById('langSel');
+      for (const [code, name] of Object.entries(LANGS)) {
+        const o = document.createElement('option');
+        o.value = code; o.textContent = name;
+        if (code === lang) o.selected = true;
+        sel.appendChild(o);
+      }
+      sel.onchange = () => {
+        localStorage.setItem('match3-lang', sel.value);
+        location.reload();
+      };
+      document.getElementById('bagBtn').textContent = t('skillBag');
+      document.getElementById('autoBtn').textContent = auto ? t('autoOn') : t('autoOff');
+      document.getElementById('bagTitle').textContent = t('skillBag');
+      document.getElementById('bagHint').textContent = t('bagHint');
+      document.getElementById('bagClose').textContent = t('close');
+      document.getElementById('help').innerHTML = t('help1') + '<br>' + t('help2');
+      document.getElementById('help2').innerHTML = '<b>' + t('damage') + '</b> ' + t('help3');
+    })();
+  </script>
 </body>
 </html>
