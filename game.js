@@ -346,6 +346,10 @@ async function resolveBoard() {
       return tw(t.sprite, { alpha: 0, sx: 0.2, sy: 0.2 }, fast ? 0.1 : 0.15)
         .then(() => t.sprite.destroy());
     }));
+    // Deal this round's damage right away, so each enemy's number appears as
+    // its share lands. Player-marked tiles count 1, cascade tiles 0.5.
+    dealDamage(Math.round(keys.length * (fast ? 0.5 : 1) * dmgMult()));
+    checkEnemies();
     applyGravity();
     await animateFall(fast ? 0.15 : 0.35);
     for (const k of findMatches()) {
@@ -354,16 +358,12 @@ async function resolveBoard() {
     }
     if (markedSet.size > 0) await wait(fast ? 0.05 : 0.2); // let the player see the cascade
   }
-  // Cascade tiles are mostly drop luck, so they count half (sim.js): active
-  // matching should matter more than the avalanche.
-  let dmg = 0;
+  // Charge uses the same full/half weighting, ceiled per color (sim.js):
+  // active matching should matter more than the avalanche.
   for (let i = 0; i < NC; i++) {
     const units = full[i] + Math.ceil(half[i] / 2);
     charge[i] = Math.min(SKILL_MAX, charge[i] + units);
-    dmg += units;
   }
-  dealDamage(Math.round(dmg * dmgMult()));
-  checkEnemies();
   updateHUD();
   if (!hasMove()) shuffleBoard(); // dead board would soft-lock the game
   await wait(0.25);
