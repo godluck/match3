@@ -377,11 +377,10 @@ async function resolveMarks() {
         .then(() => t.sprite.destroy());
     }));
     // Deal this round's damage right away, so each enemy's number appears as
-    // its share lands. Player-marked tiles count 1, cascade tiles 0.5. Each
-    // clear scales +0.1x (combo). A run of exactly 4 hits 2 enemies, 5+ hits
-    // all; non-run tiles (skill marks) pour as before.
+    // its share lands. Each clear scales +0.1x (combo). A run of exactly 4
+    // hits 2 enemies, 5+ hits all; non-run tiles (skill marks) pour as before.
     combo++;
-    const mult = (fast ? 0.5 : 1) * dmgMult() * (1 + 0.1 * (combo - 1));
+    const mult = dmgMult() * (1 + 0.1 * (combo - 1));
     const runKeys = new Set(runs.flatMap(r => r.keys));
     for (const run of runs) {
       const dmg = Math.round(run.keys.length * mult);
@@ -692,6 +691,7 @@ let loadout = ['dmgAll', 'delay', 'heal', 'blast', 'snipe']; // one skill id per
 
 function useSkill(i) {
   if (phase === 'over' || phase === 'init' || charge[i] < SKILL_MAX) return;
+  if (timerRunning) return; // skills only fire before the first match
   const skill = SKILLS.find(s => s.id === loadout[i]);
   if (skill.needsBoard && phase !== 'player') return;
   charge[i] = 0;
