@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Match-3 Tactics</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div id="game"></div>
+  <div id="help">
+    Click a tile, then an adjacent tile (any of 8 directions) to swap.
+    Match 3+ in a row — horizontal, vertical, or diagonal.<br>
+    You have 10s per turn: chain as many matches as you can. A swap that makes
+    no new match ends your turn. Cleared tiles charge the 4 skills (keys 1–4):
+    red = damage all, blue = delay enemy attacks, green = heal, yellow = 3×3 blast (ends turn).
+  </div>
+  <script src="pixi.min.js"></script>
+  <script src="game.js"></script>
+</body>
+</html>
