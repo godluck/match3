@@ -35,7 +35,41 @@ document.getElementById('game').appendChild(app.view);
 const tileLayer = new PIXI.Container();
 const enemyLayer = new PIXI.Container();
 const uiLayer = new PIXI.Container();
-app.stage.addChild(tileLayer, enemyLayer, uiLayer);
+const fxLayer = new PIXI.Container(); // combat effects, above everything
+app.stage.addChild(tileLayer, enemyLayer, uiLayer, fxLayer);
+
+// ---- combat effects ----
+// Floating text that rises and fades; pop > 1 makes it punch in first.
+function floatText(x, y, str, fill = 0xffffff, size = 22, pop = 0) {
+  const t = new PIXI.Text(str, { fontFamily: 'Arial', fontSize: size, fontWeight: 'bold', fill,
+    dropShadow: true, dropShadowAlpha: 0.7, dropShadowDistance: 2 });
+  t.anchor.set(0.5); t.x = x; t.y = y;
+  fxLayer.addChild(t);
+  if (pop) { t.scale.set(pop); tw(t, { sx: 1, sy: 1 }, 0.18); }
+  tw(t, { y: y - 46, alpha: 0 }, 0.8).then(() => t.destroy());
+}
+// Expanding ring where a hit lands.
+function hitSpark(x, y) {
+  const g = new PIXI.Graphics();
+  g.lineStyle(3, 0xffcc66);
+  g.drawCircle(0, 0, 14);
+  g.x = x; g.y = y;
+  fxLayer.addChild(g);
+  tw(g, { sx: 1.8, sy: 1.8, alpha: 0 }, 0.25).then(() => g.destroy());
+}
+// Random-decay shake (enemy layer on our hits, whole stage on enemy hits).
+function shake(target, mag = 5, dur = 0.25) {
+  const t0 = performance.now();
+  const tick = () => {
+    const p = (performance.now() - t0) / (dur * 1000);
+    if (p >= 1) { target.x = 0; target.y = 0; return; }
+    const d = mag * (1 - p);
+    target.x = (Math.random() * 2 - 1) * d;
+    target.y = (Math.random() * 2 - 1) * d;
+    requestAnimationFrame(tick);
+  };
+  tick();
+}
 
 // ---- state ----
 let board = [];            // board[r][c] = { color, sprite, r, c } | null
@@ -299,6 +333,7 @@ async function resolveBoard() {
   while (markedSet.size > 0) {
     rounds++;
     const fast = rounds > 1; // cascades run long (sim.js), so play them snappy
+    if (fast) floatText(280, BOARD_Y + 30, 'Chain x' + rounds, 0xcc99ff, 26, 1.8);
     const keys = [...markedSet];
     markedSet.clear();
     await Promise.all(keys.map(k => {
@@ -406,14 +441,26 @@ function shuffleBoard() {
 }
 
 // ---- combat ----
+// Single place enemy damage flows through, so every hit shows its effect.
+function hitEnemy(t, dmg) {
+  t.hp -= dmg;
+  if (dmg > 0 && t.fx !== undefined) {
+    floatText(t.fx, t.fy, '-' + dmg, 0xffaa66);
+    hitSpark(t.fx, t.fy);
+  }
+}
+
 function dealDamage(dmg) {
+  let any = false;
   for (const e of enemies) {
     if (dmg <= 0) break;
     if (e.hp <= 0) continue;
     const hit = Math.min(e.hp, dmg);
-    e.hp -= hit;
+    hitEnemy(e, hit);
     dmg -= hit;
+    any = true;
   }
+  if (any) shake(enemyLayer, 3, 0.15);
 }
 
 function checkEnemies() {
@@ -453,6 +500,8 @@ async function enemyPhase() {
     playerHP -= hit - absorbed;
     flash.alpha = 0.3;
     tw(flash, { alpha: 0 }, 0.4);
+    shake(app.stage, 5, 0.25); // enemy attack impact
+    if (hit - absorbed > 0) floatText(120, 26, '-' + (hit - absorbed), 0xff6666, 20);
   }
   rebuildEnemyUI();
   updateHUD();
@@ -475,17 +524,17 @@ const sd = base => Math.round(base * dmgMult()); // scaled skill damage
 // pays 5 HP for +20 over Snipe.
 const SKILLS = [
   { id: 'dmgAll', short: 'DMG', name: 'Damage All', desc: () => `${sd(25)} damage to every enemy`,
-    use() { enemies.forEach(e => { e.hp -= sd(25); }); checkEnemies(); } },
+    use() { enemies.forEach(e => hitEnemy(e, sd(25))); shake(enemyLayer, 3, 0.15); checkEnemies(); } },
   { id: 'snipe', short: 'SNIP', name: 'Snipe', desc: () => `${sd(70)} damage to the strongest enemy`,
-    use() { const t = strongest(); if (t) { t.hp -= sd(70); checkEnemies(); } } },
+    use() { const t = strongest(); if (t) { hitEnemy(t, sd(70)); checkEnemies(); } } },
   { id: 'execute', short: 'EXEC', name: 'Execute', desc: () => `${sd(50)} damage to the weakest enemy`,
-    use() { const t = weakest(); if (t) { t.hp -= sd(50); checkEnemies(); } } },
+    use() { const t = weakest(); if (t) { hitEnemy(t, sd(50)); checkEnemies(); } } },
   { id: 'drain', short: 'DRAIN', name: 'Drain', desc: () => `${sd(30)} damage to the strongest enemy, heal that much`,
-    use() { const t = strongest(); if (t) { const d = Math.min(t.hp, sd(30)); t.hp -= d; playerHP = Math.min(100, playerHP + d); checkEnemies(); } } },
+    use() { const t = strongest(); if (t) { const d = Math.min(t.hp, sd(30)); hitEnemy(t, d); playerHP = Math.min(100, playerHP + d); checkEnemies(); } } },
   { id: 'sacrifice', short: 'SACR', name: 'Sacrifice', desc: () => `Lose 5 HP, deal ${sd(90)} to the strongest enemy`,
-    use() { playerHP = Math.max(1, playerHP - 5); const t = strongest(); if (t) { t.hp -= sd(90); checkEnemies(); } } },
+    use() { playerHP = Math.max(1, playerHP - 5); const t = strongest(); if (t) { hitEnemy(t, sd(90)); checkEnemies(); } } },
   { id: 'meteor', short: 'METEO', name: 'Meteor', desc: () => `${sd(15)} damage to all enemies + a 3x3 blast`, needsBoard: true,
-    use() { enemies.forEach(e => { e.hp -= sd(15); }); checkEnemies(); pendingBlast = true; } },
+    use() { enemies.forEach(e => hitEnemy(e, sd(15))); shake(enemyLayer, 3, 0.15); checkEnemies(); pendingBlast = true; } },
   { id: 'delay', short: 'DLY', name: 'Delay', desc: '+2 to all enemy countdowns',
     use() { enemies.forEach(e => { e.cd = Math.min(9, e.cd + 2); }); rebuildEnemyUI(); } },
   { id: 'stun', short: 'STUN', name: 'Stun', desc: '+4 to the countdown of the enemy closest to attacking',
@@ -682,6 +731,7 @@ function rebuildEnemyUI() {
     g.pivot.set(w / 2, h / 2); // scale around the card center, layout stays put
     g.scale.set(s);
     g.x = x + w / 2; g.y = 62 + h / 2;
+    e.fx = x + w / 2; e.fy = 62 + 24; // hit-effect anchor (layout coords)
     const border = e.cd <= 1 ? 0xff5555
       : hpSpread && e.hp === maxHp ? 0xffd700
       : hpSpread && e.hp === minHp ? 0xdddddd : 0x555577;
