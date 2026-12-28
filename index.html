@@ -8,8 +8,10 @@
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="stylesheet" href="style.css">
   <script>
-    // Offline play: register the cache worker when served over http(s).
-    if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
+    // Offline play: register the cache worker when hosted (not during local
+    // dev, where cache-first would serve stale files).
+    if ('serviceWorker' in navigator && location.protocol.startsWith('http') &&
+        !/^(localhost|127\.0\.0\.1)$/.test(location.hostname)) {
       navigator.serviceWorker.register('sw.js');
     }
   </script>

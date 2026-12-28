@@ -626,30 +626,29 @@ window.addEventListener('keydown', e => {
 });
 
 // ---- autopilot: while toggled, plays a matching swap every 100ms ----
-// Same acceptance rule as doSwap: the swap must match a tile that isn't
-// already marked. Two guards against churn: prefer swaps that grow the
-// marked set, and never repeat a swap this turn (sig is direction-free, so
-// it also blocks the A<->B ping-pong between two matches).
+// The bot only swaps UNMATCHED tiles, so it can never break or rearrange
+// matches that are already locked in (markedSet includes skill bonus marks).
+// That also means every accepted swap strictly grows the matched set.
+// recentSwaps (direction-free sig) blocks repeat cycles within a turn.
 let recentSwaps = new Set();
 function findSwap() {
   const dirs = [[0, 1], [1, 0], [1, 1], [1, -1]]; // each unordered pair once
-  let fallback = null;
+  const base = findMatches().size;
   for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) {
     for (const [dr, dc] of dirs) {
       const r2 = r + dr, c2 = c + dc;
       if (!inb(r2, c2)) continue;
+      if (markedSet.has(KEY(r, c)) || markedSet.has(KEY(r2, c2))) continue;
       const a = KEY(r, c), b = KEY(r2, c2);
       const sig = a < b ? a * 64 + b : b * 64 + a;
       if (recentSwaps.has(sig)) continue;
       swapCells(r, c, r2, c2);
       const ms = findMatches();
       swapCells(r, c, r2, c2);
-      if (![...ms].some(k => !markedSet.has(k))) continue;
-      if (ms.size > markedSet.size) return [r, c, r2, c2, sig]; // growing move
-      if (!fallback) fallback = [r, c, r2, c2, sig];
+      if (ms.size > base) return [r, c, r2, c2, sig]; // grows the matched set
     }
   }
-  return fallback;
+  return null;
 }
 
 let auto = false;
