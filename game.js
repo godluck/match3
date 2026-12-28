@@ -35,37 +35,7 @@ document.getElementById('game').appendChild(app.view);
 const tileLayer = new PIXI.Container();
 const enemyLayer = new PIXI.Container();
 const uiLayer = new PIXI.Container();
-const fxLayer = new PIXI.Container(); // floating combat text, above everything
-app.stage.addChild(tileLayer, enemyLayer, uiLayer, fxLayer);
-
-// ---- look: gradient backdrop + recessed board panel, built once ----
-function gradientTexture(w, h, stops) {
-  const cv = document.createElement('canvas');
-  cv.width = w; cv.height = h;
-  const ctx = cv.getContext('2d');
-  const grad = ctx.createLinearGradient(0, 0, 0, h);
-  for (const [p, col] of stops) grad.addColorStop(p, col);
-  ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, w, h);
-  return PIXI.Texture.from(cv);
-}
-const backdrop = new PIXI.Sprite(gradientTexture(560, 800, [[0, '#26264a'], [0.5, '#1a1a30'], [1, '#101020']]));
-app.stage.addChildAt(backdrop, 0);
-const boardPanel = new PIXI.Graphics();
-boardPanel.lineStyle(2, 0x44446a);
-boardPanel.beginFill(0x000000, 0.3);
-boardPanel.drawRoundedRect(BOARD_X - 8, BOARD_Y - 8, COLS * TS + 16, ROWS * TS + 16, 14);
-boardPanel.endFill();
-tileLayer.addChildAt(boardPanel, 0);
-
-// Floating combat text: rises and fades, then destroys itself.
-function floatText(x, y, str, fill = 0xffffff, size = 22) {
-  const t = new PIXI.Text(str, { fontFamily: 'Arial', fontSize: size, fontWeight: 'bold', fill,
-    dropShadow: true, dropShadowAlpha: 0.7, dropShadowDistance: 2 });
-  t.anchor.set(0.5); t.x = x; t.y = y;
-  fxLayer.addChild(t);
-  tw(t, { y: y - 46, alpha: 0 }, 0.8).then(() => t.destroy());
-}
+app.stage.addChild(tileLayer, enemyLayer, uiLayer);
 
 // ---- state ----
 let board = [];            // board[r][c] = { color, sprite, r, c } | null
@@ -120,36 +90,16 @@ app.ticker.add(dt => {
 });
 
 // ---- tiles ----
-// Baked canvas textures: vertical gradient (light top, dark bottom), gloss
-// stripe, dark rim. Marked variant adds a bright rim so locked tiles glow.
-const shade = (hex, f) => {
-  const c = n => Math.max(0, Math.min(255, Math.round(n * f)));
-  return `rgb(${c(hex >> 16)},${c((hex >> 8) & 255)},${c(hex & 255)})`;
-};
-function tileTexture(hex, marked) {
-  const cv = document.createElement('canvas');
-  cv.width = TS; cv.height = TS;
-  const ctx = cv.getContext('2d');
-  const grad = ctx.createLinearGradient(0, 0, 0, TS);
-  grad.addColorStop(0, shade(hex, marked ? 1.5 : 1.25));
-  grad.addColorStop(0.55, shade(hex, marked ? 1.15 : 1));
-  grad.addColorStop(1, shade(hex, 0.7));
-  ctx.fillStyle = grad;
-  ctx.roundRect(2, 2, TS - 4, TS - 4, 12);
-  ctx.fill();
-  ctx.fillStyle = 'rgba(255,255,255,0.22)'; // gloss
-  ctx.roundRect(8, 7, TS - 16, 20, 8);
-  ctx.fill();
-  ctx.lineWidth = marked ? 4 : 2;
-  ctx.strokeStyle = marked ? 'rgba(255,255,255,0.95)' : 'rgba(0,0,0,0.35)';
-  ctx.roundRect(marked ? 4 : 2, marked ? 4 : 2, TS - (marked ? 8 : 4), TS - (marked ? 8 : 4), 12);
-  ctx.stroke();
-  return PIXI.Texture.from(cv);
-}
-const tileTextures = COLOR_HEX.map(hex => tileTexture(hex, false));
-const markedTextures = COLOR_HEX.map(hex => tileTexture(hex, true));
-// Locked-in match tiles glow instead of ghosting.
-const markSprite = t => { t.sprite.texture = markedTextures[t.color]; };
+const tileTextures = COLOR_HEX.map(hex => {
+  const g = new PIXI.Graphics();
+  g.beginFill(hex);
+  g.drawRoundedRect(2, 2, TS - 4, TS - 4, 12);
+  g.endFill();
+  g.beginFill(0xffffff, 0.18);
+  g.drawRoundedRect(8, 8, TS - 16, 22, 8);
+  g.endFill();
+  return app.renderer.generateTexture(g);
+});
 
 function makeTile(color, r, c) {
   const sprite = new PIXI.Sprite(tileTextures[color]);
@@ -243,7 +193,7 @@ function hasMove() {
 
 // ---- player input ----
 const selBox = new PIXI.Graphics();
-selBox.lineStyle(3, 0xffd700);
+selBox.lineStyle(3, 0xffffff);
 selBox.drawRoundedRect(0, 0, TS, TS, 12);
 selBox.visible = false;
 uiLayer.addChild(selBox);
@@ -320,7 +270,8 @@ async function doSwap(r1, c1, r2, c2) {
   timerRunning = true; // first match of the turn starts the 10s countdown
   for (const k of fresh) {
     markedSet.add(k);
-    markSprite(board[Math.floor(k / COLS)][k % COLS]); // locked, waiting for resolution
+    const t = board[Math.floor(k / COLS)][k % COLS];
+    t.sprite.alpha = 0.55; // locked, waiting for resolution
   }
   swapping = false;
 }
@@ -348,7 +299,6 @@ async function resolveBoard() {
   while (markedSet.size > 0) {
     rounds++;
     const fast = rounds > 1; // cascades run long (sim.js), so play them snappy
-    if (fast) floatText(280, BOARD_Y + 30, 'Chain x' + rounds, 0xcc99ff, 26);
     const keys = [...markedSet];
     markedSet.clear();
     await Promise.all(keys.map(k => {
@@ -362,7 +312,7 @@ async function resolveBoard() {
     await animateFall(fast ? 0.15 : 0.35);
     for (const k of findMatches()) {
       markedSet.add(k);
-      markSprite(board[Math.floor(k / COLS)][k % COLS]);
+      board[Math.floor(k / COLS)][k % COLS].sprite.alpha = 0.55;
     }
     if (markedSet.size > 0) await wait(fast ? 0.05 : 0.2); // let the player see the cascade
   }
@@ -463,7 +413,6 @@ function dealDamage(dmg) {
     const hit = Math.min(e.hp, dmg);
     e.hp -= hit;
     dmg -= hit;
-    if (hit > 0 && e.fx !== undefined) floatText(e.fx, e.fy, '-' + hit, 0xffaa66);
   }
 }
 
@@ -489,7 +438,6 @@ function spawnWave() {
     enemies.push({ hp, maxHp: hp, atk: 5 + wave, cd: 2 + (i % 2), maxCd: 2 + (i % 2) });
   }
   rebuildEnemyUI();
-  if (phase !== 'init') floatText(280, 400, 'Wave ' + wave, 0xffd700, 48);
 }
 
 async function enemyPhase() {
@@ -505,7 +453,6 @@ async function enemyPhase() {
     playerHP -= hit - absorbed;
     flash.alpha = 0.3;
     tw(flash, { alpha: 0 }, 0.4);
-    if (hit - absorbed > 0) floatText(120, 26, '-' + (hit - absorbed), 0xff6666, 20);
   }
   rebuildEnemyUI();
   updateHUD();
@@ -546,7 +493,7 @@ const SKILLS = [
   { id: 'weaken', short: 'WKN', name: 'Weaken', desc: 'All enemies -2 ATK (min 1)',
     use() { enemies.forEach(e => { e.atk = Math.max(1, e.atk - 2); }); rebuildEnemyUI(); } },
   { id: 'heal', short: 'HEAL', name: 'Heal', desc: 'Restore 30 HP',
-    use() { playerHP = Math.min(100, playerHP + 30); floatText(120, 26, '+30', 0x66ff66, 20); } },
+    use() { playerHP = Math.min(100, playerHP + 30); } },
   { id: 'shield', short: 'SHLD', name: 'Shield', desc: 'Absorb the next 25 damage',
     use() { playerShield += 25; } },
   { id: 'charge', short: 'CHG', name: 'Overcharge', desc: '+8 charge to all other slots',
@@ -585,7 +532,7 @@ function transmute() {
     }
     for (const k of findMatches()) { // matches created by the swap clear at resolution
       markedSet.add(k);
-      markSprite(board[Math.floor(k / COLS)][k % COLS]);
+      board[Math.floor(k / COLS)][k % COLS].sprite.alpha = 0.55;
     }
   }
 }
@@ -643,11 +590,10 @@ setInterval(() => {
 
 // ---- HUD ----
 const hpBar = new PIXI.Graphics();
-const hudStyle = { fontFamily: 'Arial', fontSize: 14, fill: 0xffffff, dropShadow: true, dropShadowAlpha: 0.6, dropShadowDistance: 1 };
-const hpText = new PIXI.Text('', hudStyle);
-const waveText = new PIXI.Text('', hudStyle);
+const hpText = new PIXI.Text('', { fontFamily: 'Arial', fontSize: 14, fill: 0xffffff });
+const waveText = new PIXI.Text('', { fontFamily: 'Arial', fontSize: 14, fill: 0xffffff });
 const timerBar = new PIXI.Graphics();
-const timeText = new PIXI.Text('', hudStyle);
+const timeText = new PIXI.Text('', { fontFamily: 'Arial', fontSize: 14, fill: 0xffffff });
 const skillLayer = new PIXI.Container();
 hpText.x = 12; hpText.y = 12;
 waveText.anchor.set(1, 0); waveText.x = 548; waveText.y = 12;
@@ -662,8 +608,8 @@ app.stage.addChild(flash);
 
 function updateHUD() {
   hpBar.clear();
-  hpBar.beginFill(0x442222).drawRoundedRect(12, 34, 220, 10, 5).endFill();
-  hpBar.beginFill(0x66dd66).drawRoundedRect(12, 34, 220 * Math.max(0, playerHP) / 100, 10, 5).endFill();
+  hpBar.beginFill(0x442222).drawRect(12, 34, 220, 10).endFill();
+  hpBar.beginFill(0x66dd66).drawRect(12, 34, 220 * Math.max(0, playerHP) / 100, 10).endFill();
   hpText.text = `HP ${Math.max(0, playerHP)}${playerShield > 0 ? ` (+${playerShield})` : ''}`;
   waveText.text = `Wave ${wave}  x${Math.round(dmgMult() * 10) / 10}`;
   rebuildSkills();
@@ -674,12 +620,12 @@ function drawTimer() {
   if (phase !== 'player') { timeText.text = ''; return; }
   if (!timerRunning) {
     // Untimed planning phase: the 10s only start after the first match.
-    timerBar.beginFill(0x3498db).drawRoundedRect(12, 48, 440, 8, 4).endFill();
+    timerBar.beginFill(0x3498db).drawRect(12, 48, 440, 8).endFill();
     timeText.text = 'make a match';
     return;
   }
-  timerBar.beginFill(0x333355).drawRoundedRect(12, 48, 440, 8, 4).endFill();
-  timerBar.beginFill(0xf1c40f).drawRoundedRect(12, 48, 440 * Math.min(1, timeLeft / TURN_TIME), 8, 4).endFill();
+  timerBar.beginFill(0x333355).drawRect(12, 48, 440, 8).endFill();
+  timerBar.beginFill(0xf1c40f).drawRect(12, 48, 440 * Math.min(1, timeLeft / TURN_TIME), 8).endFill();
   timeText.text = timeLeft.toFixed(1) + 's';
 }
 
@@ -736,7 +682,6 @@ function rebuildEnemyUI() {
     g.pivot.set(w / 2, h / 2); // scale around the card center, layout stays put
     g.scale.set(s);
     g.x = x + w / 2; g.y = 62 + h / 2;
-    e.fx = x + w / 2; e.fy = 62 + 24; // damage floater anchor (layout coords)
     const border = e.cd <= 1 ? 0xff5555
       : hpSpread && e.hp === maxHp ? 0xffd700
       : hpSpread && e.hp === minHp ? 0xdddddd : 0x555577;
@@ -745,14 +690,10 @@ function rebuildEnemyUI() {
     bg.beginFill(0x2d2d44);
     bg.drawRoundedRect(0, 0, w, h, 10);
     bg.endFill();
-    bg.beginFill(0xffffff, 0.07); // top gloss
-    bg.drawRoundedRect(3, 3, w - 6, 26, 8);
-    bg.endFill();
-    bg.beginFill(0x442222).drawRoundedRect(8, h - 18, w - 16, 8, 4).endFill();
-    bg.beginFill(0xee6666).drawRoundedRect(8, h - 18, (w - 16) * Math.max(0, e.hp) / e.maxHp, 8, 4).endFill();
+    bg.beginFill(0x442222).drawRect(8, h - 18, w - 16, 8).endFill();
+    bg.beginFill(0xee6666).drawRect(8, h - 18, (w - 16) * Math.max(0, e.hp) / e.maxHp, 8).endFill();
     g.addChild(bg);
-    const cd = new PIXI.Text(String(e.cd), { fontFamily: 'Arial', fontSize: 30, fontWeight: 'bold', fill: e.cd <= 1 ? 0xff6666 : 0xffffff,
-      dropShadow: true, dropShadowAlpha: 0.6, dropShadowDistance: 2 });
+    const cd = new PIXI.Text(String(e.cd), { fontFamily: 'Arial', fontSize: 30, fontWeight: 'bold', fill: e.cd <= 1 ? 0xff6666 : 0xffffff });
     cd.anchor.set(0.5); cd.x = w / 2; cd.y = 26;
     g.addChild(cd);
     const hpCol = hpSpread && e.hp === maxHp ? 0xffd700 : hpSpread && e.hp === minHp ? 0xdddddd : 0xaaaacc;
