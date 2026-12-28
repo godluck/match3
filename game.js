@@ -89,6 +89,7 @@ let pendingWipe = false;   // wipe skill arms a most-common-color clear
 let pendingLine = null;    // 'row' | 'col' clear at resolution (quake/bolt)
 let playerShield = 0;      // absorbs incoming enemy damage
 let timeBonus = 0;         // extra seconds for the next turn (Double Time)
+let targetEnemy = null;    // clicked priority target: match damage hits it first
 // Player damage scales with wave so matches and skills stay relevant as
 // enemy HP grows (enemy ATK grows slower, so waves stay fair).
 const dmgMult = () => 1 + 0.5 * (wave - 1);
@@ -454,8 +455,12 @@ function hitEnemy(t, dmg) {
 }
 
 function dealDamage(dmg) {
+  // Pour order: the clicked target first, then the rest in card order.
+  const order = targetEnemy && targetEnemy.hp > 0 && enemies.includes(targetEnemy)
+    ? [targetEnemy, ...enemies.filter(e => e !== targetEnemy)]
+    : enemies;
   let any = false;
-  for (const e of enemies) {
+  for (const e of order) {
     if (dmg <= 0) break;
     if (e.hp <= 0) continue;
     const hit = Math.min(e.hp, dmg);
@@ -478,6 +483,7 @@ function checkEnemies() {
     setTimeout(() => {
       if (phase === 'over') return;
       enemies = enemies.filter(e => !e.dying);
+      if (targetEnemy && !enemies.includes(targetEnemy)) targetEnemy = null;
       if (enemies.length === 0) { wave++; spawnWave(); }
       else rebuildEnemyUI();
     }, 600);
@@ -490,6 +496,7 @@ function spawnWave() {
   // grows slowly (5+wave) since player HP/healing doesn't scale.
   const n = Math.min(2 + Math.floor((wave - 1) / 2), 5);
   enemies = [];
+  targetEnemy = null;
   for (let i = 0; i < n; i++) {
     const hp = 30 + wave * 16 + i * 8;
     // shownHp trails hp so bars drain visibly; spawnedAt drives the grow-in.
@@ -753,7 +760,17 @@ function rebuildEnemyUI() {
     bg.endFill();
     bg.beginFill(0x442222).drawRect(8, h - 18, w - 16, 8).endFill();
     bg.beginFill(0xee6666).drawRect(8, h - 18, (w - 16) * Math.max(0, e.shownHp) / e.maxHp, 8).endFill();
+    if (targetEnemy === e) { // priority target frame
+      bg.lineStyle(3, 0xffd700);
+      bg.drawRoundedRect(-4, -4, w + 8, h + 8, 12);
+    }
     g.addChild(bg);
+    g.eventMode = 'static';
+    g.cursor = 'pointer';
+    g.on('pointerdown', () => { // click to (un)target: match damage hits it first
+      targetEnemy = targetEnemy === e ? null : e;
+      rebuildEnemyUI();
+    });
     const cd = new PIXI.Text(String(e.cd), { fontFamily: 'Arial', fontSize: 30, fontWeight: 'bold', fill: e.cd <= 1 ? 0xff6666 : 0xffffff });
     cd.anchor.set(0.5); cd.x = w / 2; cd.y = 26;
     g.addChild(cd);
