@@ -43,7 +43,7 @@ let markedSet = new Set(); // matched tile keys waiting for resolution
 let phase = 'init';        // 'player' | 'resolving' | 'over'
 let sel = null;            // selected cell { r, c }
 let swapping = false;
-let timeLeft = TURN_TIME;
+let timeLeft = TURN_TIME; // timeBonus (declared below) is 0 at boot
 let timerRunning = false;  // arms on the player's first match each turn
 let charge = Array(NC).fill(0);
 let playerHP = 100;
@@ -51,7 +51,12 @@ let wave = 1;
 let enemies = [];          // { hp, maxHp, atk, cd, maxCd }
 let pendingBlast = false;  // blast skill arms a 3x3 clear at resolution
 let pendingWipe = false;   // wipe skill arms a most-common-color clear
+let pendingLine = null;    // 'row' | 'col' clear at resolution (quake/bolt)
 let playerShield = 0;      // absorbs incoming enemy damage
+let timeBonus = 0;         // extra seconds for the next turn (Double Time)
+// Player damage scales with wave so matches and skills stay relevant as
+// enemy HP grows (enemy ATK grows slower, so waves stay fair).
+const dmgMult = () => 1 + 0.5 * (wave - 1);
 
 // ---- tiny tween engine (driven by the Pixi ticker) ----
 const tweens = [];
@@ -285,6 +290,12 @@ async function resolveBoard() {
   let rounds = 0;
   if (pendingBlast) { pendingBlast = false; markBlast(); }
   if (pendingWipe) { pendingWipe = false; markWipe(); }
+  if (pendingLine) {
+    const line = pendingLine;
+    pendingLine = null;
+    if (line === 'row') { const r = rnd(ROWS); for (let c = 0; c < COLS; c++) markedSet.add(KEY(r, c)); }
+    else { const c = rnd(COLS); for (let r = 0; r < ROWS; r++) markedSet.add(KEY(r, c)); }
+  }
   while (markedSet.size > 0) {
     rounds++;
     const fast = rounds > 1; // cascades run long (sim.js), so play them snappy
@@ -313,7 +324,7 @@ async function resolveBoard() {
     charge[i] = Math.min(SKILL_MAX, charge[i] + units);
     dmg += units;
   }
-  dealDamage(dmg);
+  dealDamage(Math.round(dmg * dmgMult()));
   checkEnemies();
   updateHUD();
   if (!hasMove()) shuffleBoard(); // dead board would soft-lock the game
@@ -417,13 +428,14 @@ function checkEnemies() {
 }
 
 function spawnWave() {
-  // Tuned from sim.js: ~40 player dmg/turn -> wave 1 group (~100 HP) takes
-  // ~2-3 turns; group dps ~7/turn at wave 1 kills an idle player in ~14 turns.
+  // Tuned from sim.js: player dmg/turn ~40 x dmgMult; wave 1 group (~100 HP)
+  // takes ~2-3 turns and that ratio roughly holds as waves scale. Enemy ATK
+  // grows slowly (5+wave) since player HP/healing doesn't scale.
   const n = Math.min(2 + Math.floor((wave - 1) / 2), 5);
   enemies = [];
   for (let i = 0; i < n; i++) {
     const hp = 30 + wave * 16 + i * 8;
-    enemies.push({ hp, maxHp: hp, atk: 6 + wave * 2, cd: 2 + (i % 2), maxCd: 2 + (i % 2) });
+    enemies.push({ hp, maxHp: hp, atk: 5 + wave, cd: 2 + (i % 2), maxCd: 2 + (i % 2) });
   }
   rebuildEnemyUI();
 }
@@ -445,7 +457,8 @@ async function enemyPhase() {
   rebuildEnemyUI();
   updateHUD();
   if (playerHP <= 0) { gameOver(); return; }
-  timeLeft = TURN_TIME;
+  timeLeft = TURN_TIME + timeBonus;
+  timeBonus = 0;
   timerRunning = false; // next turn waits for the first match
   phase = 'player';
 }
@@ -456,13 +469,20 @@ async function enemyPhase() {
 // needsBoard skills touch the board, so they only work during the player phase.
 const strongest = () => enemies.filter(e => e.hp > 0).sort((a, b) => b.hp - a.hp)[0];
 const weakest = () => enemies.filter(e => e.hp > 0).sort((a, b) => a.hp - b.hp)[0];
+const sd = base => Math.round(base * dmgMult()); // scaled skill damage
 const SKILLS = [
-  { id: 'dmgAll', short: 'DMG', name: 'Damage All', desc: '45 damage to every enemy',
-    use() { enemies.forEach(e => { e.hp -= 45; }); checkEnemies(); } },
-  { id: 'snipe', short: 'SNIP', name: 'Snipe', desc: '35 damage to the strongest enemy',
-    use() { const t = strongest(); if (t) { t.hp -= 35; checkEnemies(); } } },
-  { id: 'execute', short: 'EXEC', name: 'Execute', desc: '30 damage to the weakest enemy',
-    use() { const t = weakest(); if (t) { t.hp -= 30; checkEnemies(); } } },
+  { id: 'dmgAll', short: 'DMG', name: 'Damage All', desc: () => `${sd(45)} damage to every enemy`,
+    use() { enemies.forEach(e => { e.hp -= sd(45); }); checkEnemies(); } },
+  { id: 'snipe', short: 'SNIP', name: 'Snipe', desc: () => `${sd(40)} damage to the strongest enemy`,
+    use() { const t = strongest(); if (t) { t.hp -= sd(40); checkEnemies(); } } },
+  { id: 'execute', short: 'EXEC', name: 'Execute', desc: () => `${sd(35)} damage to the weakest enemy`,
+    use() { const t = weakest(); if (t) { t.hp -= sd(35); checkEnemies(); } } },
+  { id: 'drain', short: 'DRAIN', name: 'Drain', desc: () => `${sd(20)} damage to the strongest enemy, heal that much`,
+    use() { const t = strongest(); if (t) { const d = Math.min(t.hp, sd(20)); t.hp -= d; playerHP = Math.min(100, playerHP + d); checkEnemies(); } } },
+  { id: 'sacrifice', short: 'SACR', name: 'Sacrifice', desc: () => `Lose 10 HP, deal ${sd(50)} to the strongest enemy`,
+    use() { playerHP = Math.max(1, playerHP - 10); const t = strongest(); if (t) { t.hp -= sd(50); checkEnemies(); } } },
+  { id: 'meteor', short: 'METEO', name: 'Meteor', desc: () => `${sd(15)} damage to all enemies + a 3x3 blast (ends turn)`, needsBoard: true,
+    use() { enemies.forEach(e => { e.hp -= sd(15); }); checkEnemies(); pendingBlast = true; endTurn(); } },
   { id: 'delay', short: 'DLY', name: 'Delay', desc: '+2 to all enemy countdowns',
     use() { enemies.forEach(e => { e.cd = Math.min(9, e.cd + 2); }); rebuildEnemyUI(); } },
   { id: 'stun', short: 'STUN', name: 'Stun', desc: '+4 to the countdown of the enemy closest to attacking',
@@ -475,13 +495,43 @@ const SKILLS = [
     use() { playerShield += 25; } },
   { id: 'charge', short: 'CHG', name: 'Overcharge', desc: '+8 charge to all other slots',
     use(i) { for (let j = 0; j < NC; j++) if (j !== i) charge[j] = Math.min(SKILL_MAX, charge[j] + 8); } },
+  { id: 'timewarp', short: 'TIME', name: 'Time Warp', desc: '+5s to this turn\'s timer',
+    use(i) { if (!timerRunning) { charge[i] = SKILL_MAX; return; } timeLeft = Math.min(15, timeLeft + 5); } }, // refund if timer not armed
+  { id: 'doubletime', short: '2TIME', name: 'Double Time', desc: 'Next turn has +5s',
+    use() { timeBonus += 5; } },
   { id: 'blast', short: '3x3', name: 'Blast 3x3', desc: 'Clear a random 3x3 area (ends turn)', needsBoard: true,
     use() { pendingBlast = true; endTurn(); } },
   { id: 'wipe', short: 'WIPE', name: 'Color Wipe', desc: 'Clear all tiles of the most common color (ends turn)', needsBoard: true,
     use() { pendingWipe = true; endTurn(); } },
+  { id: 'quake', short: 'QUAKE', name: 'Earthquake', desc: 'Clear a random row (ends turn)', needsBoard: true,
+    use() { pendingLine = 'row'; endTurn(); } },
+  { id: 'bolt', short: 'BOLT', name: 'Lightning', desc: 'Clear a random column (ends turn)', needsBoard: true,
+    use() { pendingLine = 'col'; endTurn(); } },
+  { id: 'transmute', short: 'TRANS', name: 'Transmute', desc: 'Turn the least common color into the most common (ends turn)', needsBoard: true,
+    use() { transmute(); } },
   { id: 'shuffle', short: 'SHUF', name: 'Shuffle', desc: 'Shuffle the board (only before your first match)', needsBoard: true,
     use(i) { if (markedSet.size > 0) { charge[i] = SKILL_MAX; return; } shuffleBoard(); } }, // refund if mid-turn
 ];
+
+function transmute() {
+  const counts = Array(NC).fill(0);
+  for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) counts[board[r][c].color]++;
+  const top = counts.indexOf(Math.max(...counts));
+  const bottom = counts.indexOf(Math.min(...counts));
+  if (top !== bottom) {
+    for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) {
+      if (board[r][c].color === bottom) {
+        board[r][c].color = top;
+        board[r][c].sprite.texture = tileTextures[top];
+      }
+    }
+    for (const k of findMatches()) { // matches created by the swap clear at resolution
+      markedSet.add(k);
+      board[Math.floor(k / COLS)][k % COLS].sprite.alpha = 0.55;
+    }
+  }
+  endTurn();
+}
 let loadout = ['dmgAll', 'delay', 'heal', 'blast', 'snipe']; // one skill id per color slot
 
 function useSkill(i) {
@@ -520,7 +570,7 @@ function updateHUD() {
   hpBar.beginFill(0x442222).drawRect(12, 34, 220, 10).endFill();
   hpBar.beginFill(0x66dd66).drawRect(12, 34, 220 * Math.max(0, playerHP) / 100, 10).endFill();
   hpText.text = `HP ${Math.max(0, playerHP)}${playerShield > 0 ? ` (+${playerShield})` : ''}`;
-  waveText.text = `Wave ${wave}`;
+  waveText.text = `Wave ${wave}  x${Math.round(dmgMult() * 10) / 10}`;
   rebuildSkills();
 }
 
@@ -534,7 +584,7 @@ function drawTimer() {
     return;
   }
   timerBar.beginFill(0x333355).drawRect(12, 48, 440, 8).endFill();
-  timerBar.beginFill(0xf1c40f).drawRect(12, 48, 440 * timeLeft / TURN_TIME, 8).endFill();
+  timerBar.beginFill(0xf1c40f).drawRect(12, 48, 440 * Math.min(1, timeLeft / TURN_TIME), 8).endFill();
   timeText.text = timeLeft.toFixed(1) + 's';
 }
 
@@ -550,6 +600,10 @@ function rebuildSkills() {
     bg.beginFill(COLOR_HEX[i], ready ? 1 : 0.3);
     bg.drawCircle(0, 0, 26);
     bg.endFill();
+    if (slotHover === i) { // drag-over target ring
+      bg.lineStyle(3, 0xffd700);
+      bg.drawCircle(0, 0, 33);
+    }
     g.addChild(bg);
     const key = new PIXI.Text(String(i + 1), { fontFamily: 'Arial', fontSize: 20, fontWeight: 'bold', fill: 0xffffff });
     key.anchor.set(0.5);
@@ -569,9 +623,9 @@ function rebuildSkills() {
 
 function rebuildEnemyUI() {
   enemyLayer.removeChildren().forEach(c => c.destroy({ children: true }));
-  // Rank tags so the player can read strongest/weakest at a glance:
-  // gold border + HP▲ = most HP, light border + HP▽ = least HP,
-  // ATK▲ red = hits hardest, ATK▽ green = hits softest.
+  // Rank reads at a glance, no words: gold border/heart = most HP, light =
+  // least HP, red sword = hardest hitter, green sword = softest. Red border
+  // always means "attacks next turn".
   const hps = enemies.map(e => e.hp), atks = enemies.map(e => e.atk);
   const maxHp = Math.max(...hps), minHp = Math.min(...hps);
   const maxAtk = Math.max(...atks), minAtk = Math.min(...atks);
@@ -592,22 +646,17 @@ function rebuildEnemyUI() {
     bg.beginFill(0x442222).drawRect(8, h - 18, w - 16, 8).endFill();
     bg.beginFill(0xee6666).drawRect(8, h - 18, (w - 16) * Math.max(0, e.hp) / e.maxHp, 8).endFill();
     g.addChild(bg);
-    const tag = (txt, fill, right) => {
-      const t = new PIXI.Text(txt, { fontFamily: 'Arial', fontSize: 9, fontWeight: 'bold', fill });
-      t.anchor.set(right ? 1 : 0, 0);
-      t.x = right ? w - 5 : 5; t.y = 3;
-      g.addChild(t);
-    };
-    if (hpSpread && e.hp === maxHp) tag('HP▲ MAX', 0xffd700, false);
-    if (hpSpread && e.hp === minHp) tag('HP▽ LOW', 0xdddddd, false);
-    if (atkSpread && e.atk === maxAtk) tag('ATK▲', 0xff6666, true);
-    if (atkSpread && e.atk === minAtk) tag('ATK▽', 0x66dd66, true);
     const cd = new PIXI.Text(String(e.cd), { fontFamily: 'Arial', fontSize: 30, fontWeight: 'bold', fill: e.cd <= 1 ? 0xff6666 : 0xffffff });
-    cd.anchor.set(0.5); cd.x = w / 2; cd.y = 28;
+    cd.anchor.set(0.5); cd.x = w / 2; cd.y = 26;
     g.addChild(cd);
-    const info = new PIXI.Text(`HP ${Math.max(0, e.hp)}  ATK ${e.atk}`, { fontFamily: 'Arial', fontSize: 11, fill: 0xaaaacc });
-    info.anchor.set(0.5, 0); info.x = w / 2; info.y = 50;
-    g.addChild(info);
+    const hpCol = hpSpread && e.hp === maxHp ? 0xffd700 : hpSpread && e.hp === minHp ? 0xdddddd : 0xaaaacc;
+    const atkCol = atkSpread && e.atk === maxAtk ? 0xff6666 : atkSpread && e.atk === minAtk ? 0x66dd66 : 0xaaaacc;
+    const hpT = new PIXI.Text('♥ ' + Math.max(0, e.hp), { fontFamily: 'Arial', fontSize: 13, fontWeight: 'bold', fill: hpCol });
+    hpT.anchor.set(0, 0); hpT.x = 8; hpT.y = h - 38;
+    g.addChild(hpT);
+    const atkT = new PIXI.Text('⚔ ' + e.atk, { fontFamily: 'Arial', fontSize: 13, fontWeight: 'bold', fill: atkCol });
+    atkT.anchor.set(1, 0); atkT.x = w - 8; atkT.y = h - 38;
+    g.addChild(atkT);
     enemyLayer.addChild(g);
     x += w + gap;
   }
@@ -629,8 +678,9 @@ function gameOver() {
   app.stage.addChild(g);
 }
 
-// ---- skill bag UI (HTML overlay: pick a skill, then a color slot) ----
+// ---- skill bag UI (HTML panel docked at top; drag cards onto canvas slots) ----
 let pickedSkill = null;
+let slotHover = -1; // canvas slot highlighted as a drag target, -1 = none
 const bagEl = document.getElementById('bag');
 const skillListEl = document.getElementById('skillList');
 const slotRowEl = document.getElementById('slotRow');
@@ -643,12 +693,49 @@ function renderBag() {
     const b = document.createElement('b');
     b.textContent = s.name;
     const span = document.createElement('span');
-    span.textContent = s.desc;
+    span.textContent = typeof s.desc === 'function' ? s.desc() : s.desc;
     d.append(b, span);
+    d.draggable = true;
+    d.addEventListener('dragstart', e => {
+      e.dataTransfer.setData('text/plain', s.id);
+      e.dataTransfer.effectAllowed = 'copy';
+    });
+    d.addEventListener('dragend', () => { slotHover = -1; rebuildSkills(); });
+    // tap-to-pick fallback (mobile / no drag)
     d.onclick = () => { pickedSkill = idx; renderBag(); renderSlotRow(); };
     skillListEl.appendChild(d);
   });
 }
+
+// Canvas slot i sits at (70 + i*105, 706); generous box covers circle + label.
+function slotAt(clientX, clientY) {
+  const rect = app.view.getBoundingClientRect();
+  const cx = (clientX - rect.left) * 560 / rect.width;
+  const cy = (clientY - rect.top) * 800 / rect.height;
+  if (cy < 646 || cy > 766) return -1;
+  for (let i = 0; i < NC; i++) {
+    if (Math.abs(cx - (70 + i * 105)) < 52) return i;
+  }
+  return -1;
+}
+
+app.view.addEventListener('dragover', e => {
+  e.preventDefault(); // allow drop
+  const i = slotAt(e.clientX, e.clientY);
+  if (i !== slotHover) { slotHover = i; rebuildSkills(); }
+});
+app.view.addEventListener('dragleave', () => { slotHover = -1; rebuildSkills(); });
+app.view.addEventListener('drop', e => {
+  e.preventDefault();
+  const i = slotAt(e.clientX, e.clientY);
+  const id = e.dataTransfer.getData('text/plain');
+  slotHover = -1;
+  if (i >= 0 && SKILLS.some(s => s.id === id)) {
+    loadout[i] = id;
+    if (!slotRowEl.classList.contains('hidden')) renderSlotRow();
+  }
+  rebuildSkills();
+});
 
 function renderSlotRow() {
   slotRowEl.classList.remove('hidden');
@@ -667,7 +754,11 @@ function renderSlotRow() {
   });
 }
 
-function closeBag() { bagEl.classList.add('hidden'); pickedSkill = null; }
+function closeBag() {
+  bagEl.classList.add('hidden');
+  pickedSkill = null;
+  if (slotHover !== -1) { slotHover = -1; rebuildSkills(); }
+}
 document.getElementById('bagBtn').onclick = () => {
   pickedSkill = null;
   slotRowEl.classList.add('hidden');
@@ -675,7 +766,6 @@ document.getElementById('bagBtn').onclick = () => {
   bagEl.classList.remove('hidden');
 };
 document.getElementById('bagClose').onclick = closeBag;
-bagEl.onclick = e => { if (e.target === bagEl) closeBag(); };
 
 // ---- start ----
 genBoard();

@@ -39,20 +39,22 @@ body {
 #bag {
   position: fixed;
   inset: 0;
-  background: rgba(0, 0, 0, 0.7);
+  pointer-events: none; /* panel floats at top; skill slots stay drop targets */
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: center;
   z-index: 10;
 }
 #bagPanel {
+  pointer-events: auto;
+  margin-top: 8px;
   background: #1c1c2e;
   border: 1px solid #444466;
   border-radius: 10px;
   padding: 16px;
   width: 520px;
   max-width: 92vw;
-  max-height: 85vh;
+  max-height: 60vh;
   overflow: auto;
   color: #cccce0;
   font-size: 13px;
@@ -70,7 +72,7 @@ body {
   border: 2px solid transparent;
   border-radius: 8px;
   padding: 8px;
-  cursor: pointer;
+  cursor: grab;
 }
 .skillCard.picked { border-color: #ffd700; }
 .skillCard b { display: block; color: #fff; margin-bottom: 2px; }
