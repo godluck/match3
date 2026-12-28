@@ -1,6 +1,7 @@
 // Offline cache for the PWA: everything the game needs, cached on install.
-// Bump CACHE when shipping an update so phones pick up the new version.
-const CACHE = 'match3-v1';
+// CACHE is stamped by a pre-commit hook (git short hash), so every commit
+// that touches cached files automatically busts the cache on next deploy.
+const CACHE = 'match3-54be287';
 const FILES = [
   '.',
   'index.html',
