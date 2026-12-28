@@ -359,7 +359,7 @@ function endTurn() {
 // resolveMarks is the clear loop; resolveBoard adds the turn-ending tail.
 async function resolveMarks() {
   while (swapping) await wait(0.05); // let an in-flight swap settle first
-  const full = Array(NC).fill(0), half = Array(NC).fill(0); // player-marked vs cascade tiles
+  const cleared = Array(NC).fill(0); // tiles cleared per color
   let rounds = 0, combo = 0; // combo scales each clear +0.1x
   while (markedSet.size > 0) {
     rounds++;
@@ -371,7 +371,7 @@ async function resolveMarks() {
     bonusMarks.clear(); // skill marks are consumed by this clear
     await Promise.all(keys.map(k => {
       const t = board[Math.floor(k / COLS)][k % COLS];
-      (rounds === 1 ? full : half)[t.color]++;
+      cleared[t.color]++;
       board[t.r][t.c] = null;
       return tw(t.sprite, { alpha: 0, sx: 0.2, sy: 0.2 }, fast ? 0.1 : 0.15)
         .then(() => t.sprite.destroy());
@@ -399,11 +399,9 @@ async function resolveMarks() {
     }
     if (markedSet.size > 0) await wait(fast ? 0.05 : 0.2); // let the player see the cascade
   }
-  // Charge uses the same full/half weighting, ceiled per color (sim.js):
-  // active matching should matter more than the avalanche.
+  // Every cleared tile charges its color slot by 1.
   for (let i = 0; i < NC; i++) {
-    const units = full[i] + Math.ceil(half[i] / 2);
-    charge[i] = Math.min(SKILL_MAX, charge[i] + units);
+    charge[i] = Math.min(SKILL_MAX, charge[i] + cleared[i]);
   }
   updateHUD();
 }
