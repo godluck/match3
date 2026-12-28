@@ -24,23 +24,21 @@ body {
   line-height: 1.5;
   text-align: center;
 }
-#topBar {
-  position: fixed;
-  top: 8px;
-  right: 8px;
-  z-index: 5;
+#controls {
+  display: flex;
+  gap: 6px;
+  margin-top: 10px;
+  align-items: center;
 }
 #langSel {
   background: #2a2a44;
   color: #fff;
   border: 1px solid #555577;
-  border-radius: 6px;
-  padding: 4px 8px;
-  font-size: 13px;
+  border-radius: 8px;
+  padding: 8px 10px;
+  font-size: 14px;
 }
 #bagBtn, #autoBtn {
-  margin-top: 10px;
-  margin-left: 6px;
   padding: 8px 18px;
   background: #2a2a44;
   color: #fff;
