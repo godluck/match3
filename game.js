@@ -326,6 +326,7 @@ function endTurn() {
   if (phase !== 'player') return;
   phase = 'resolving';
   sel = null; selBox.visible = false;
+  recentSwaps.clear(); // autopilot's cycle guard is per-turn
   resolveBoard();
 }
 
@@ -621,23 +622,30 @@ window.addEventListener('keydown', e => {
 });
 
 // ---- autopilot: while toggled, plays a matching swap every 100ms ----
-// Same acceptance rule as doSwap: the swap must create a FRESH match (not one
-// already marked), otherwise doSwap would revert it and end the turn.
+// Same acceptance rule as doSwap: the swap must match a tile that isn't
+// already marked. Two guards against churn: prefer swaps that grow the
+// marked set, and never repeat a swap this turn (sig is direction-free, so
+// it also blocks the A<->B ping-pong between two matches).
+let recentSwaps = new Set();
 function findSwap() {
   const dirs = [[0, 1], [1, 0], [1, 1], [1, -1]]; // each unordered pair once
+  let fallback = null;
   for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) {
     for (const [dr, dc] of dirs) {
       const r2 = r + dr, c2 = c + dc;
       if (!inb(r2, c2)) continue;
+      const a = KEY(r, c), b = KEY(r2, c2);
+      const sig = a < b ? a * 64 + b : b * 64 + a;
+      if (recentSwaps.has(sig)) continue;
       swapCells(r, c, r2, c2);
-      // Productive swap: at least one newly matched tile (doSwap itself
-      // accepts anything that leaves a match, but that would churn).
-      const ok = [...findMatches()].some(k => !markedSet.has(k));
+      const ms = findMatches();
       swapCells(r, c, r2, c2);
-      if (ok) return [r, c, r2, c2];
+      if (![...ms].some(k => !markedSet.has(k))) continue;
+      if (ms.size > markedSet.size) return [r, c, r2, c2, sig]; // growing move
+      if (!fallback) fallback = [r, c, r2, c2, sig];
     }
   }
-  return null;
+  return fallback;
 }
 
 let auto = false;
@@ -650,7 +658,7 @@ setInterval(() => {
   if (!auto || phase !== 'player' || swapping) return;
   for (let i = 0; i < NC; i++) if (charge[i] >= SKILL_MAX) useSkill(i); // fire ready skills
   const mv = findSwap();
-  if (mv) doSwap(...mv);
+  if (mv) { recentSwaps.add(mv[4]); doSwap(mv[0], mv[1], mv[2], mv[3]); }
   else if (markedSet.size === 0) shuffleBoard(); // dead board before first match
   // mid-turn with no fresh match: leave it, the armed timer ends the turn
 }, 100);
