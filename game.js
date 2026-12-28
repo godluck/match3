@@ -304,10 +304,14 @@ async function doSwap(r1, c1, r2, c2) {
     tw(board[r2][c2].sprite, { x: sx(c2), y: sy(r2) }, 0.12),
   ]);
   const matches = findMatches();
-  // Failed swap: no newly-matched tile (matchedSet is still pre-swap here).
-  // Swap back with marks untouched; once the timer is armed this ends the
-  // turn on the spot. Before the first match the turn just waits on.
-  if (![...matches].some(k => !markedSet.has(k))) {
+  // Failed swap: nothing newly matched (markedSet is still pre-swap here)
+  // AND neither moved tile is in a match anymore. Rearranging tiles inside
+  // an existing match is fine and lets the turn continue. On failure the
+  // swap reverts with marks untouched; once the timer is armed this ends
+  // the turn on the spot. Before the first match the turn just waits on.
+  const fresh = [...matches].some(k => !markedSet.has(k));
+  const stillMatched = matches.has(KEY(r1, c1)) || matches.has(KEY(r2, c2));
+  if (!fresh && !stillMatched) {
     swapCells(r1, c1, r2, c2);
     await Promise.all([
       tw(board[r1][c1].sprite, { x: sx(c1), y: sy(r1) }, 0.12),
