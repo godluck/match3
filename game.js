@@ -1,17 +1,24 @@
 // Match-3 Tactics — turn-based match-3 vs enemy waves.
 // Rendering: PixiJS on WebGL. No build step: open index.html.
 //
-// Turn flow: player gets 10s to chain matches (8-direction swaps, matches in
-// any direction). Matched tiles stay locked on the board until the turn ends
-// (timeout or a swap with no new match), then the board resolves: clear ->
-// gravity -> cascade clears. Cleared tiles deal damage and charge 4 skills.
+// Turn flow: the turn waits untimed until the player's first match, which arms
+// a 10s timer. Chain matches (8-direction swaps, matches in any direction);
+// matched tiles stay locked on the board until the turn ends (timeout or a
+// swap with no new match), then the board resolves: clear -> gravity ->
+// cascade clears. Cleared tiles deal damage and charge 4 skills.
+//
+// Balance (from `node sim.js`, 5000 turns/setting, random moves = lower bound):
+// a 3-4 move turn clears ~75-85 tiles, ~85% of them from cascades. So
+// player-marked tiles count 1, cascade tiles 0.5 -> ~45 dmg and ~11 charge per
+// color per turn. Enemy HP/ATK below are tuned for a wave to take ~2-3 turns
+// and idle play to die in ~14 turns at wave 1, ramping from there.
 'use strict';
 
 const ROWS = 8, COLS = 8, TS = 64, NC = 4;
 const BOARD_X = 24, BOARD_Y = 160;
 const TURN_TIME = 10;
 const COLOR_HEX = [0xe74c3c, 0x3498db, 0x2ecc71, 0xf1c40f]; // red blue green yellow
-const SKILL_MAX = 12; // tiles of a color needed to charge its skill
+const SKILL_MAX = 20; // ~2 turns of per-color charge
 const KEY = (r, c) => r * COLS + c;
 const inb = (r, c) => r >= 0 && r < ROWS && c >= 0 && c < COLS;
 const rnd = n => Math.floor(Math.random() * n);
@@ -34,6 +41,7 @@ let phase = 'init';        // 'player' | 'resolving' | 'over'
 let sel = null;            // selected cell { r, c }
 let swapping = false;
 let timeLeft = TURN_TIME;
+let timerRunning = false;  // arms on the player's first match each turn
 let charge = [0, 0, 0, 0];
 let playerHP = 100;
 let wave = 1;
@@ -64,11 +72,11 @@ app.ticker.add(dt => {
     }
     if (p >= 1) { tweens.splice(i, 1); w.res(); }
   }
-  if (phase === 'player') {
+  if (phase === 'player' && timerRunning) {
     timeLeft -= step;
     if (timeLeft <= 0) { timeLeft = 0; endTurn(); }
-    drawTimer();
   }
+  drawTimer();
 });
 
 // ---- tiles ----
@@ -89,33 +97,48 @@ function makeTile(color, r, c) {
   sprite.cursor = 'pointer';
   const tile = { color, sprite, r, c };
   sprite.tile = tile;
-  sprite.on('pointerdown', () => onTileDown(tile));
+  sprite.on('pointerdown', e => onTileDown(tile, e));
   tileLayer.addChild(sprite);
   return tile;
 }
 
-// Fill without pre-existing matches (ban colors that would complete a run of 3).
+const colAt = (r, c) => (inb(r, c) && board[r] && board[r][c] ? board[r][c].color : -1);
+
+// Would placing `color` at (r,c) create a run of 3 through it? Empty cells
+// stop the count (they get checked when filled). Keeps generated/refilled
+// boards match-free: with 4 colors + diagonal matches, random refill
+// avalanches ~7 boards per turn (measured in sim.js), so cascades must come
+// only from falling tiles.
+function createsMatchAt(r, c, color) {
+  const dirs = [[0, 1], [1, 0], [1, 1], [1, -1]];
+  for (const [dr, dc] of dirs) {
+    let len = 1;
+    for (let i = 1; colAt(r + dr * i, c + dc * i) === color; i++) len++;
+    for (let i = 1; colAt(r - dr * i, c - dc * i) === color; i++) len++;
+    if (len >= 3) return true;
+  }
+  return false;
+}
+
+function safeColor(r, c) {
+  const ok = [];
+  for (let v = 0; v < NC; v++) if (!createsMatchAt(r, c, v)) ok.push(v);
+  return ok.length > 0 ? ok[rnd(ok.length)] : rnd(NC); // rare: all 4 match
+}
+
+// Fill without pre-existing matches, and never start on a dead board.
 function genBoard() {
   do {
     board = [];
     for (let r = 0; r < ROWS; r++) {
       board.push([]);
       for (let c = 0; c < COLS; c++) {
-        const banned = new Set();
-        const prevs = [[[0, -1], [0, -2]], [[-1, 0], [-2, 0]], [[-1, -1], [-2, -2]], [[-1, 1], [-2, 2]]];
-        for (const [[a, b], [d, e]] of prevs) {
-          const r1 = r + a, c1 = c + b, r2 = r + d, c2 = c + e;
-          if (inb(r1, c1) && inb(r2, c2) && board[r1][c1] && board[r2][c2] &&
-              board[r1][c1].color === board[r2][c2].color) banned.add(board[r1][c1].color);
-        }
-        let color;
-        do { color = rnd(NC); } while (banned.has(color));
-        board[r][c] = makeTile(color, r, c);
+        board[r][c] = makeTile(safeColor(r, c), r, c);
         board[r][c].sprite.x = sx(c);
         board[r][c].sprite.y = sy(r);
       }
     }
-  } while (!hasMove()); // never start on a dead board
+  } while (!hasMove());
 }
 
 function swapCells(r1, c1, r2, c2) {
@@ -166,10 +189,11 @@ selBox.drawRoundedRect(0, 0, TS, TS, 12);
 selBox.visible = false;
 uiLayer.addChild(selBox);
 
-function onTileDown(tile) {
+function onTileDown(tile, e) {
   if (phase !== 'player' || swapping) return;
   const { r, c } = tile;
   if (markedSet.has(KEY(r, c))) return; // matched tiles are locked until resolution
+  drag = { r, c, x: e.global.x, y: e.global.y, id: e.pointerId };
   if (sel && sel.r === r && sel.c === c) { sel = null; selBox.visible = false; return; }
   if (sel && Math.max(Math.abs(sel.r - r), Math.abs(sel.c - c)) === 1) {
     const a = sel;
@@ -182,7 +206,30 @@ function onTileDown(tile) {
   }
 }
 
+// Drag = quick swap: press a tile, flick toward any of the 8 neighbors.
+// Main input on touch, where click-click is clumsy.
+const DIRS8 = [[0, 1], [1, 1], [1, 0], [1, -1], [0, -1], [-1, -1], [-1, 0], [-1, 1]];
+let drag = null; // { r, c, x, y, id }
+app.stage.eventMode = 'static';
+app.stage.hitArea = app.screen;
+app.stage.on('pointermove', e => {
+  if (!drag || e.pointerId !== drag.id) return;
+  const dx = e.global.x - drag.x, dy = e.global.y - drag.y;
+  if (Math.abs(dx) < 24 && Math.abs(dy) < 24) return; // dead zone
+  const oct = ((Math.round(Math.atan2(dy, dx) / (Math.PI / 4)) % 8) + 8) % 8;
+  const [dr, dc] = DIRS8[oct];
+  const from = drag;
+  drag = null;
+  sel = null; selBox.visible = false;
+  if (inb(from.r + dr, from.c + dc)) doSwap(from.r, from.c, from.r + dr, from.c + dc);
+});
+const endDrag = () => { drag = null; };
+app.stage.on('pointerup', endDrag);
+app.stage.on('pointerupoutside', endDrag);
+
 async function doSwap(r1, c1, r2, c2) {
+  if (phase !== 'player' || swapping) return;
+  if (markedSet.has(KEY(r1, c1)) || markedSet.has(KEY(r2, c2))) return;
   swapping = true;
   swapCells(r1, c1, r2, c2);
   await Promise.all([
@@ -191,16 +238,18 @@ async function doSwap(r1, c1, r2, c2) {
   ]);
   const fresh = [...findMatches()].filter(k => !markedSet.has(k));
   if (fresh.length === 0) {
-    // No new match: swap back and the turn ends.
+    // No new match: swap back. Once the timer is armed this also ends the
+    // turn; before the first match the turn just waits on.
     swapCells(r1, c1, r2, c2);
     await Promise.all([
       tw(board[r1][c1].sprite, { x: sx(c1), y: sy(r1) }, 0.12),
       tw(board[r2][c2].sprite, { x: sx(c2), y: sy(r2) }, 0.12),
     ]);
     swapping = false;
-    endTurn();
+    if (timerRunning) endTurn();
     return;
   }
+  timerRunning = true; // first match of the turn starts the 10s countdown
   for (const k of fresh) {
     markedSet.add(k);
     const t = board[Math.floor(k / COLS)][k % COLS];
@@ -219,28 +268,38 @@ function endTurn() {
 // ---- board resolution: clear marked -> gravity -> cascades ----
 async function resolveBoard() {
   while (swapping) await wait(0.05); // let an in-flight swap settle first
-  const gained = [0, 0, 0, 0];
+  const full = [0, 0, 0, 0], half = [0, 0, 0, 0]; // player-marked vs cascade tiles
+  let rounds = 0;
   if (pendingBlast) { pendingBlast = false; markBlast(); }
   while (markedSet.size > 0) {
+    rounds++;
+    const fast = rounds > 1; // cascades run long (sim.js), so play them snappy
     const keys = [...markedSet];
     markedSet.clear();
     await Promise.all(keys.map(k => {
       const t = board[Math.floor(k / COLS)][k % COLS];
-      gained[t.color]++;
+      (rounds === 1 ? full : half)[t.color]++;
       board[t.r][t.c] = null;
-      return tw(t.sprite, { alpha: 0, sx: 0.2, sy: 0.2 }, 0.15)
+      return tw(t.sprite, { alpha: 0, sx: 0.2, sy: 0.2 }, fast ? 0.1 : 0.15)
         .then(() => t.sprite.destroy());
     }));
     applyGravity();
-    await animateFall();
+    await animateFall(fast ? 0.15 : 0.35);
     for (const k of findMatches()) {
       markedSet.add(k);
       board[Math.floor(k / COLS)][k % COLS].sprite.alpha = 0.55;
     }
-    if (markedSet.size > 0) await wait(0.2); // let the player see the cascade
+    if (markedSet.size > 0) await wait(fast ? 0.05 : 0.2); // let the player see the cascade
   }
-  for (let i = 0; i < NC; i++) charge[i] = Math.min(SKILL_MAX, charge[i] + gained[i]);
-  dealDamage(gained.reduce((a, b) => a + b, 0));
+  // Cascade tiles are mostly drop luck, so they count half (sim.js): active
+  // matching should matter more than the avalanche.
+  let dmg = 0;
+  for (let i = 0; i < NC; i++) {
+    const units = full[i] + Math.ceil(half[i] / 2);
+    charge[i] = Math.min(SKILL_MAX, charge[i] + units);
+    dmg += units;
+  }
+  dealDamage(dmg);
   checkEnemies();
   updateHUD();
   if (!hasMove()) shuffleBoard(); // dead board would soft-lock the game
@@ -268,24 +327,28 @@ function applyGravity() {
         write--;
       }
     }
-    let spawn = 0;
-    for (let r = write; r >= 0; r--) {
-      const t = makeTile(rnd(NC), r, c);
+  }
+  // Refill empties with match-free tiles (bottom empty first, so the spawn
+  // stack above the board lines up with where each tile lands).
+  const spawnIdx = new Array(COLS).fill(0);
+  for (let r = ROWS - 1; r >= 0; r--) for (let c = 0; c < COLS; c++) {
+    if (!board[r][c]) {
+      const t = makeTile(safeColor(r, c), r, c);
       t.sprite.x = sx(c);
-      t.sprite.y = BOARD_Y - ++spawn * TS; // drop in from above
+      t.sprite.y = BOARD_Y - ++spawnIdx[c] * TS;
       board[r][c] = t;
     }
   }
 }
 
-function animateFall() {
+function animateFall(cap) {
   const jobs = [];
   for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) {
     const s = board[r][c].sprite;
     const ty = sy(r);
     if (s.y !== ty) {
       const cells = Math.abs(ty - s.y) / TS;
-      jobs.push(tw(s, { y: ty }, Math.min(0.35, 0.08 + cells * 0.04)));
+      jobs.push(tw(s, { y: ty }, Math.min(cap, 0.08 + cells * 0.04)));
     }
   }
   return Promise.all(jobs);
@@ -331,11 +394,13 @@ function checkEnemies() {
 }
 
 function spawnWave() {
+  // Tuned from sim.js: ~45 player dmg/turn -> wave 1 group (~100 HP) takes
+  // ~2-3 turns; group dps ~7/turn at wave 1 kills an idle player in ~14 turns.
   const n = Math.min(2 + Math.floor((wave - 1) / 2), 5);
   enemies = [];
   for (let i = 0; i < n; i++) {
-    const hp = 16 + wave * 6 + i * 4;
-    enemies.push({ hp, maxHp: hp, atk: 4 + wave, cd: 2 + (i % 2), maxCd: 2 + (i % 2) });
+    const hp = 30 + wave * 16 + i * 8;
+    enemies.push({ hp, maxHp: hp, atk: 6 + wave * 2, cd: 2 + (i % 2), maxCd: 2 + (i % 2) });
   }
   rebuildEnemyUI();
 }
@@ -356,6 +421,7 @@ async function enemyPhase() {
   updateHUD();
   if (playerHP <= 0) { gameOver(); return; }
   timeLeft = TURN_TIME;
+  timerRunning = false; // next turn waits for the first match
   phase = 'player';
 }
 
@@ -364,9 +430,9 @@ function useSkill(i) {
   if (charge[i] < SKILL_MAX || phase === 'over' || phase === 'init') return;
   if (i === 3 && phase !== 'player') return; // blast needs a live board turn
   charge[i] = 0;
-  if (i === 0) { enemies.forEach(e => { e.hp -= 15; }); checkEnemies(); }
+  if (i === 0) { enemies.forEach(e => { e.hp -= 45; }); checkEnemies(); } // ~1 turn of damage
   if (i === 1) { enemies.forEach(e => { e.cd = Math.min(9, e.cd + 2); }); rebuildEnemyUI(); }
-  if (i === 2) { playerHP = Math.min(100, playerHP + 25); }
+  if (i === 2) { playerHP = Math.min(100, playerHP + 30); }
   if (i === 3) { pendingBlast = true; endTurn(); }
   updateHUD();
 }
@@ -384,12 +450,13 @@ const timeText = new PIXI.Text('', { fontFamily: 'Arial', fontSize: 14, fill: 0x
 const skillLayer = new PIXI.Container();
 hpText.x = 12; hpText.y = 12;
 waveText.anchor.set(1, 0); waveText.x = 548; waveText.y = 12;
-timeText.x = 470; timeText.y = 34;
+timeText.anchor.set(1, 0); timeText.x = 548; timeText.y = 34;
 uiLayer.addChild(hpBar, hpText, waveText, timerBar, timeText, skillLayer);
 
 const flash = new PIXI.Graphics();
 flash.beginFill(0xff2222).drawRect(0, 0, 560, 800).endFill();
 flash.alpha = 0;
+flash.eventMode = 'none'; // full-screen overlay would otherwise eat all input
 app.stage.addChild(flash);
 
 function updateHUD() {
@@ -403,9 +470,16 @@ function updateHUD() {
 
 function drawTimer() {
   timerBar.clear();
+  if (phase !== 'player') { timeText.text = ''; return; }
+  if (!timerRunning) {
+    // Untimed planning phase: the 10s only start after the first match.
+    timerBar.beginFill(0x3498db).drawRect(12, 48, 440, 8).endFill();
+    timeText.text = 'make a match';
+    return;
+  }
   timerBar.beginFill(0x333355).drawRect(12, 48, 440, 8).endFill();
   timerBar.beginFill(0xf1c40f).drawRect(12, 48, 440 * timeLeft / TURN_TIME, 8).endFill();
-  timeText.text = phase === 'player' ? timeLeft.toFixed(1) + 's' : '';
+  timeText.text = timeLeft.toFixed(1) + 's';
 }
 
 const SKILL_NAMES = ['DMG', 'DLY', 'HEAL', '3x3'];
