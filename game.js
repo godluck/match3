@@ -84,9 +84,7 @@ let charge = Array(NC).fill(0);
 let playerHP = 100;
 let wave = 1;
 let enemies = [];          // { hp, maxHp, atk, cd, maxCd }
-let pendingBlast = false;  // blast skill arms a 3x3 clear at resolution
-let pendingWipe = false;   // wipe skill arms a most-common-color clear
-let pendingLine = null;    // 'row' | 'col' clear at resolution (quake/bolt)
+const bonusMarks = new Set(); // cells marked by board skills; positional, clear at resolution
 let playerShield = 0;      // absorbs incoming enemy damage
 let timeBonus = 0;         // extra seconds for the next turn (Double Time)
 let targetEnemy = null;    // clicked priority target: match damage hits it first
@@ -271,21 +269,30 @@ const endDrag = () => { drag = null; };
 app.stage.on('pointerup', endDrag);
 app.stage.on('pointerupoutside', endDrag);
 
-// Marks are derived, not owned: the marked set is exactly the matches on the
-// board. A tile dragged out of its match unmarks (its old match breaks).
+// Marks are derived, not owned: the marked set is the matches on the board
+// plus any skill-placed bonus marks. A tile dragged out of its match unmarks
+// (its old match breaks); bonus marks stay on their cells until resolution.
 function applyMarks(matches) {
+  const want = new Set([...matches, ...bonusMarks]);
   for (const k of markedSet) {
-    if (!matches.has(k)) {
+    if (!want.has(k)) {
       const t = board[Math.floor(k / COLS)][k % COLS];
       if (t) t.sprite.alpha = 1;
     }
   }
-  markedSet = matches;
-  for (const k of matches) {
-    board[Math.floor(k / COLS)][k % COLS].sprite.alpha = 0.55; // in a match, clears at resolution
+  markedSet = want;
+  for (const k of want) {
+    board[Math.floor(k / COLS)][k % COLS].sprite.alpha = 0.55; // clears at resolution
   }
 }
 function recalcMarks() { applyMarks(findMatches()); }
+
+// Board skills (blast/wipe/quake/bolt/meteor) mark their cells the moment
+// they fire, so the player sees exactly what will clear at turn end.
+function addBonusMarks(keys) {
+  for (const k of keys) bonusMarks.add(k);
+  recalcMarks();
+}
 
 async function doSwap(r1, c1, r2, c2) {
   if (phase !== 'player' || swapping) return;
@@ -326,20 +333,13 @@ async function resolveBoard() {
   while (swapping) await wait(0.05); // let an in-flight swap settle first
   const full = Array(NC).fill(0), half = Array(NC).fill(0); // player-marked vs cascade tiles
   let rounds = 0;
-  if (pendingBlast) { pendingBlast = false; markBlast(); }
-  if (pendingWipe) { pendingWipe = false; markWipe(); }
-  if (pendingLine) {
-    const line = pendingLine;
-    pendingLine = null;
-    if (line === 'row') { const r = rnd(ROWS); for (let c = 0; c < COLS; c++) markedSet.add(KEY(r, c)); }
-    else { const c = rnd(COLS); for (let r = 0; r < ROWS; r++) markedSet.add(KEY(r, c)); }
-  }
   while (markedSet.size > 0) {
     rounds++;
     const fast = rounds > 1; // cascades run long (sim.js), so play them snappy
     if (fast) floatText(280, BOARD_Y + 30, 'Chain x' + rounds, 0xcc99ff, 26, 1.8);
     const keys = [...markedSet];
     markedSet.clear();
+    bonusMarks.clear(); // skill marks are consumed by this clear
     await Promise.all(keys.map(k => {
       const t = board[Math.floor(k / COLS)][k % COLS];
       (rounds === 1 ? full : half)[t.color]++;
@@ -373,18 +373,20 @@ async function resolveBoard() {
 
 function markBlast() {
   const cr = 1 + rnd(ROWS - 2), cc = 1 + rnd(COLS - 2);
-  for (let dr = -1; dr <= 1; dr++) for (let dc = -1; dc <= 1; dc++) {
-    markedSet.add(KEY(cr + dr, cc + dc));
-  }
+  const keys = [];
+  for (let dr = -1; dr <= 1; dr++) for (let dc = -1; dc <= 1; dc++) keys.push(KEY(cr + dr, cc + dc));
+  addBonusMarks(keys);
 }
 
 function markWipe() {
   const counts = Array(NC).fill(0);
   for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) counts[board[r][c].color]++;
   const top = counts.indexOf(Math.max(...counts));
+  const keys = [];
   for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) {
-    if (board[r][c].color === top) markedSet.add(KEY(r, c));
+    if (board[r][c].color === top) keys.push(KEY(r, c));
   }
+  addBonusMarks(keys);
 }
 
 function applyGravity() {
@@ -553,8 +555,8 @@ const SKILLS = [
     use() { const t = strongest(); if (t) { const d = Math.min(t.hp, sd(30)); hitEnemy(t, d); playerHP = Math.min(100, playerHP + d); checkEnemies(); } } },
   { id: 'sacrifice', short: 'SACR', name: 'Sacrifice', desc: () => `Lose 5 HP, deal ${sd(90)} to the strongest enemy`,
     use() { playerHP = Math.max(1, playerHP - 5); const t = strongest(); if (t) { hitEnemy(t, sd(90)); checkEnemies(); } } },
-  { id: 'meteor', short: 'METEO', name: 'Meteor', desc: () => `${sd(15)} damage to all enemies + a 3x3 blast`, needsBoard: true,
-    use() { enemies.forEach(e => hitEnemy(e, sd(15))); shake(enemyLayer, 3, 0.15); checkEnemies(); pendingBlast = true; } },
+  { id: 'meteor', short: 'METEO', name: 'Meteor', desc: () => `${sd(15)} damage to all enemies + a 3x3 blast at turn end`, needsBoard: true,
+    use() { enemies.forEach(e => hitEnemy(e, sd(15))); shake(enemyLayer, 3, 0.15); checkEnemies(); markBlast(); } },
   { id: 'delay', short: 'DLY', name: 'Delay', desc: '+2 to all enemy countdowns',
     use() { enemies.forEach(e => { e.cd = Math.min(9, e.cd + 2); }); rebuildEnemyUI(); } },
   { id: 'stun', short: 'STUN', name: 'Stun', desc: '+4 to the countdown of the enemy closest to attacking',
@@ -571,16 +573,16 @@ const SKILLS = [
     use(i) { if (!timerRunning) { charge[i] = SKILL_MAX; return; } timeLeft = Math.min(15, timeLeft + 5); } }, // refund if timer not armed
   { id: 'doubletime', short: '2TIME', name: 'Double Time', desc: 'Next turn has +5s',
     use() { timeBonus += 5; } },
-  // Board skills queue a clear that resolves with the next board resolution;
-  // they no longer end the turn.
-  { id: 'blast', short: '3x3', name: 'Blast 3x3', desc: 'Clear a random 3x3 area', needsBoard: true,
-    use() { pendingBlast = true; } },
-  { id: 'wipe', short: 'WIPE', name: 'Color Wipe', desc: 'Clear all tiles of the most common color', needsBoard: true,
-    use() { pendingWipe = true; } },
-  { id: 'quake', short: 'QUAKE', name: 'Earthquake', desc: 'Clear a random row', needsBoard: true,
-    use() { pendingLine = 'row'; } },
-  { id: 'bolt', short: 'BOLT', name: 'Lightning', desc: 'Clear a random column', needsBoard: true,
-    use() { pendingLine = 'col'; } },
+  // Board skills mark their cells immediately (visible on the board) and the
+  // marked tiles clear at the next resolution; they do not end the turn.
+  { id: 'blast', short: '3x3', name: 'Blast 3x3', desc: 'Clear a random 3x3 area at turn end', needsBoard: true,
+    use() { markBlast(); } },
+  { id: 'wipe', short: 'WIPE', name: 'Color Wipe', desc: 'Clear all tiles of the most common color at turn end', needsBoard: true,
+    use() { markWipe(); } },
+  { id: 'quake', short: 'QUAKE', name: 'Earthquake', desc: 'Clear a random row at turn end', needsBoard: true,
+    use() { const r = rnd(ROWS); addBonusMarks([...Array(COLS)].map((_, c) => KEY(r, c))); } },
+  { id: 'bolt', short: 'BOLT', name: 'Lightning', desc: 'Clear a random column at turn end', needsBoard: true,
+    use() { const c = rnd(COLS); addBonusMarks([...Array(ROWS)].map((_, r) => KEY(r, c))); } },
   { id: 'transmute', short: 'TRANS', name: 'Transmute', desc: 'Turn the least common color into the most common', needsBoard: true,
     use() { transmute(); } },
   { id: 'shuffle', short: 'SHUF', name: 'Shuffle', desc: 'Shuffle the board (only before your first match)', needsBoard: true,
