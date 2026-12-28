@@ -9,10 +9,11 @@
   <link rel="stylesheet" href="style.css">
   <script>
     // Offline play: register the cache worker when hosted (not during local
-    // dev, where cache-first would serve stale files).
+    // dev, where cache-first would serve stale files). Scope to the page's
+    // own directory so GitHub Pages subpaths (user.github.io/repo/) work.
     if ('serviceWorker' in navigator && location.protocol.startsWith('http') &&
         !/^(localhost|127\.0\.0\.1)$/.test(location.hostname)) {
-      navigator.serviceWorker.register('sw.js');
+      navigator.serviceWorker.register('sw.js', { scope: location.pathname.replace(/[^/]*$/, '') });
     }
   </script>
 </head>

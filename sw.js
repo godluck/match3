@@ -1,7 +1,7 @@
 // Offline cache for the PWA: everything the game needs, cached on install.
 // CACHE is stamped by a pre-commit hook (git short hash), so every commit
 // that touches cached files automatically busts the cache on next deploy.
-const CACHE = 'match3-54be287';
+const CACHE = 'match3-9410988';
 const FILES = [
   '.',
   'index.html',
