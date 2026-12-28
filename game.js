@@ -581,6 +581,7 @@ autoBtn.onclick = () => {
 };
 setInterval(() => {
   if (!auto || phase !== 'player' || swapping) return;
+  for (let i = 0; i < NC; i++) if (charge[i] >= SKILL_MAX) useSkill(i); // fire ready skills
   const mv = findSwap();
   if (mv) doSwap(...mv);
   else if (markedSet.size === 0) shuffleBoard(); // dead board before first match
@@ -670,12 +671,14 @@ function rebuildEnemyUI() {
   const maxHp = Math.max(...hps), minHp = Math.min(...hps);
   const maxAtk = Math.max(...atks), minAtk = Math.min(...atks);
   const hpSpread = maxHp !== minHp, atkSpread = maxAtk !== minAtk;
+  const topHp = Math.max(...enemies.map(e => e.maxHp)); // size anchor: 0 HP -> 0.4x, this -> 1x
   const w = 96, h = 84, gap = 10;
   let x = (560 - (enemies.length * w + (enemies.length - 1) * gap)) / 2;
   for (const e of enemies) {
     const g = new PIXI.Container();
-    // Card size tracks current HP within this wave: biggest = most HP left.
-    const s = hpSpread ? 0.9 + 0.2 * (e.hp - minHp) / (maxHp - minHp) : 1;
+    // Card size tracks current HP: full-size at the wave's highest max HP,
+    // shrinking toward 0.4x as the enemy approaches 0 HP.
+    const s = 0.4 + 0.6 * Math.max(0, e.hp) / topHp;
     g.pivot.set(w / 2, h / 2); // scale around the card center, layout stays put
     g.scale.set(s);
     g.x = x + w / 2; g.y = 62 + h / 2;
