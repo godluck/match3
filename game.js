@@ -83,6 +83,7 @@ let swapping = false;
 let timeLeft = TURN_TIME; // timeBonus (declared below) is 0 at boot
 let timerRunning = false;  // arms on the player's first match each turn
 let charge = Array(NC).fill(0);
+let shownCharge = Array(NC).fill(0); // trails charge so the cells fill visibly
 let playerHP = 100;
 let wave = 1;
 let enemies = [];          // { hp, maxHp, atk, cd, maxCd }
@@ -391,6 +392,12 @@ async function resolveMarks() {
     const loose = keys.filter(k => !runKeys.has(k));
     if (loose.length) dealDamage(Math.round(loose.length * mult));
     checkEnemies();
+    // Charge this round's tiles right away so the cells fill as matches clear.
+    for (let i = 0; i < NC; i++) {
+      charge[i] = Math.min(SKILL_MAX, charge[i] + cleared[i]);
+      cleared[i] = 0;
+    }
+    rebuildSkills();
     applyGravity();
     await animateFall(fast ? 0.15 : 0.35);
     for (const k of findMatches()) {
@@ -398,10 +405,6 @@ async function resolveMarks() {
       board[Math.floor(k / COLS)][k % COLS].sprite.alpha = 0.55;
     }
     if (markedSet.size > 0) await wait(fast ? 0.05 : 0.2); // let the player see the cascade
-  }
-  // Every cleared tile charges its color slot by 1.
-  for (let i = 0; i < NC; i++) {
-    charge[i] = Math.min(SKILL_MAX, charge[i] + cleared[i]);
   }
   updateHUD();
 }
@@ -693,6 +696,7 @@ function useSkill(i) {
   const skill = SKILLS.find(s => s.id === loadout[i]);
   if (skill.needsBoard && phase !== 'player') return;
   charge[i] = 0;
+  shownCharge[i] = 0; // drain the cells instantly on use
   skill.use(i);
   updateHUD();
 }
@@ -806,9 +810,15 @@ function rebuildSkills() {
     const name = new PIXI.Text(skill.short, { fontFamily: 'Arial', fontSize: 10, fontWeight: 'bold', fill: ready ? 0xffffff : 0x8888aa });
     name.anchor.set(0.5, 0); name.y = 31;
     g.addChild(name);
-    const label = new PIXI.Text(ready ? 'READY' : `${charge[i]}/${SKILL_MAX}`, { fontFamily: 'Arial', fontSize: 10, fill: 0x8888aa });
-    label.anchor.set(0.5, 0); label.y = 43;
-    g.addChild(label);
+    // 20-cell charge bar: fills left to right as shownCharge trails charge.
+    const cells = new PIXI.Graphics();
+    const cw = 3, gap = 1, ch = 6, totalW = SKILL_MAX * (cw + gap) - gap; // 79px
+    for (let c = 0; c < SKILL_MAX; c++) {
+      cells.beginFill(c < shownCharge[i] ? COLOR_HEX[i] : 0x2a2a44);
+      cells.drawRect(c * (cw + gap) - totalW / 2, 42, cw, ch);
+      cells.endFill();
+    }
+    g.addChild(cells);
     g.eventMode = 'static';
     g.cursor = ready ? 'pointer' : 'default';
     g.on('pointerdown', () => useSkill(i));
@@ -877,12 +887,19 @@ function rebuildEnemyUI() {
   }
 }
 
-// HP bars drain toward real HP and new cards grow in; rebuild only while
-// something is actually animating.
+// HP bars drain toward real HP, charge cells fill toward real charge, and
+// new cards grow in; rebuild only while something is actually animating.
 app.ticker.add(dt => {
   const step = dt / 60;
   const now = performance.now();
   let anim = false;
+  for (let i = 0; i < NC; i++) {
+    if (shownCharge[i] !== charge[i]) {
+      shownCharge[i] += Math.sign(charge[i] - shownCharge[i]) * Math.min(Math.abs(charge[i] - shownCharge[i]), 30 * step);
+      anim = true;
+    }
+  }
+  if (anim) rebuildSkills();
   for (const e of enemies) {
     if (e.shownHp !== e.hp) {
       const d = 90 * step; // HP per second drain speed
