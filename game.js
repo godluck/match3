@@ -7,7 +7,8 @@
 // every swap (drag a tile out and its match breaks). The turn ends on timeout
 // or a failed swap (one forming no new match), then the board resolves:
 // clear -> gravity -> cascade clears. Cleared tiles deal damage and charge
-// the 5 color slots.
+// the 5 color slots. A match of exactly 4 tiles hits 2 enemies, 5+ hits all;
+// each cascade round scales damage up by 0.1x (combo).
 // Skills are untied from colors: a slot charges from its color's tiles, and
 // the player assigns any skill from the bag to any slot.
 //
@@ -211,6 +212,26 @@ function findMatches() {
   return out;
 }
 
+// All runs of 3+ as {keys, len} groups, for match-size targeting (4 hits 2
+// enemies, 5+ hits all). Same scan as findMatches but keeps run lengths.
+function findRuns() {
+  const runs = [];
+  const dirs = [[0, 1], [1, 0], [1, 1], [1, -1]];
+  for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) {
+    const t = board[r][c];
+    if (!t) continue;
+    for (const [dr, dc] of dirs) {
+      const pr = r - dr, pc = c - dc;
+      if (inb(pr, pc) && board[pr][pc] && board[pr][pc].color === t.color) continue; // mid-run
+      let len = 0;
+      while (inb(r + dr * len, c + dc * len) && board[r + dr * len][c + dc * len] &&
+             board[r + dr * len][c + dc * len].color === t.color) len++;
+      if (len >= 3) runs.push({ keys: [...Array(len)].map((_, i) => KEY(r + dr * i, c + dc * i)), len });
+    }
+  }
+  return runs;
+}
+
 function hasMove() {
   const dirs = [[0, 1], [1, 0], [1, 1], [1, -1]]; // each unordered neighbor pair once
   for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) {
@@ -339,11 +360,12 @@ function endTurn() {
 async function resolveMarks() {
   while (swapping) await wait(0.05); // let an in-flight swap settle first
   const full = Array(NC).fill(0), half = Array(NC).fill(0); // player-marked vs cascade tiles
-  let rounds = 0;
+  let rounds = 0, combo = 0; // combo scales each clear +0.1x
   while (markedSet.size > 0) {
     rounds++;
     const fast = rounds > 1; // cascades run long (sim.js), so play them snappy
     if (fast) floatText(280, BOARD_Y + 30, 'Chain x' + rounds, 0xcc99ff, 26, 1.8);
+    const runs = findRuns(); // match-size targeting, captured before clearing
     const keys = [...markedSet];
     markedSet.clear();
     bonusMarks.clear(); // skill marks are consumed by this clear
@@ -355,8 +377,20 @@ async function resolveMarks() {
         .then(() => t.sprite.destroy());
     }));
     // Deal this round's damage right away, so each enemy's number appears as
-    // its share lands. Player-marked tiles count 1, cascade tiles 0.5.
-    dealDamage(Math.round(keys.length * (fast ? 0.5 : 1) * dmgMult()));
+    // its share lands. Player-marked tiles count 1, cascade tiles 0.5. Each
+    // clear scales +0.1x (combo). A run of exactly 4 hits 2 enemies, 5+ hits
+    // all; non-run tiles (skill marks) pour as before.
+    combo++;
+    const mult = (fast ? 0.5 : 1) * dmgMult() * (1 + 0.1 * (combo - 1));
+    const runKeys = new Set(runs.flatMap(r => r.keys));
+    for (const run of runs) {
+      const dmg = Math.round(run.keys.length * mult);
+      if (run.len >= 5) dealDamageAll(dmg);
+      else if (run.len === 4) dealDamageN(dmg, 2);
+      else dealDamage(dmg);
+    }
+    const loose = keys.filter(k => !runKeys.has(k));
+    if (loose.length) dealDamage(Math.round(loose.length * mult));
     checkEnemies();
     applyGravity();
     await animateFall(fast ? 0.15 : 0.35);
@@ -383,12 +417,15 @@ async function resolveBoard() {
 }
 
 // Board skills (blast/wipe/quake/bolt/meteor) get a free move: resolve the
-// marked tiles right away, then the player turn continues untouched.
+// marked tiles right away, then hand the turn back with a fresh full timer
+// (unarmed until the player's next match), as if the turn just started.
 async function freeResolve() {
   if (phase !== 'player') return;
   phase = 'resolving';
   await resolveMarks();
   if (!hasMove()) shuffleBoard();
+  timeLeft = TURN_TIME + timeBonus;
+  timerRunning = false; // skill never touches the timer; next match re-arms it
   phase = 'player';
 }
 
@@ -489,6 +526,32 @@ function dealDamage(dmg) {
     const hit = Math.min(e.hp, dmg);
     hitEnemy(e, hit);
     dmg -= hit;
+    any = true;
+  }
+  if (any) shake(enemyLayer, 3, 0.15);
+}
+
+// Hit the first n living enemies (target-first order) for the full amount.
+function dealDamageN(dmg, n) {
+  const order = targetEnemy && targetEnemy.hp > 0 && enemies.includes(targetEnemy)
+    ? [targetEnemy, ...enemies.filter(e => e !== targetEnemy)]
+    : enemies;
+  let hit = 0;
+  for (const e of order) {
+    if (hit >= n) break;
+    if (e.hp <= 0) continue;
+    hitEnemy(e, dmg);
+    hit++;
+  }
+  if (hit) shake(enemyLayer, 3, 0.15);
+}
+
+// Hit every living enemy for the full amount.
+function dealDamageAll(dmg) {
+  let any = false;
+  for (const e of enemies) {
+    if (e.hp <= 0) continue;
+    hitEnemy(e, dmg);
     any = true;
   }
   if (any) shake(enemyLayer, 3, 0.15);
