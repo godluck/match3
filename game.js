@@ -335,7 +335,8 @@ function endTurn() {
 }
 
 // ---- board resolution: clear marked -> gravity -> cascades ----
-async function resolveBoard() {
+// resolveMarks is the clear loop; resolveBoard adds the turn-ending tail.
+async function resolveMarks() {
   while (swapping) await wait(0.05); // let an in-flight swap settle first
   const full = Array(NC).fill(0), half = Array(NC).fill(0); // player-marked vs cascade tiles
   let rounds = 0;
@@ -372,9 +373,23 @@ async function resolveBoard() {
     charge[i] = Math.min(SKILL_MAX, charge[i] + units);
   }
   updateHUD();
+}
+
+async function resolveBoard() {
+  await resolveMarks();
   if (!hasMove()) shuffleBoard(); // dead board would soft-lock the game
   await wait(0.25);
   enemyPhase();
+}
+
+// Board skills (blast/wipe/quake/bolt/meteor) get a free move: resolve the
+// marked tiles right away, then the player turn continues untouched.
+async function freeResolve() {
+  if (phase !== 'player') return;
+  phase = 'resolving';
+  await resolveMarks();
+  if (!hasMove()) shuffleBoard();
+  phase = 'player';
 }
 
 function markBlast() {
@@ -561,8 +576,8 @@ const SKILLS = [
     use() { const t = strongest(); if (t) { const d = Math.min(t.hp, sd(30)); hitEnemy(t, d); playerHP = Math.min(100, playerHP + d); checkEnemies(); } } },
   { id: 'sacrifice', short: 'SACR', name: 'Sacrifice', desc: () => `Lose 5 HP, deal ${sd(90)} to the strongest enemy`,
     use() { playerHP = Math.max(1, playerHP - 5); const t = strongest(); if (t) { hitEnemy(t, sd(90)); checkEnemies(); } } },
-  { id: 'meteor', short: 'METEO', name: 'Meteor', desc: () => `${sd(15)} damage to all enemies + a 3x3 blast at turn end`, needsBoard: true,
-    use() { enemies.forEach(e => hitEnemy(e, sd(15))); shake(enemyLayer, 3, 0.15); checkEnemies(); markBlast(); } },
+  { id: 'meteor', short: 'METEO', name: 'Meteor', desc: () => `${sd(15)} damage to all enemies + a 3x3 blast (free move)`, needsBoard: true,
+    use() { enemies.forEach(e => hitEnemy(e, sd(15))); shake(enemyLayer, 3, 0.15); checkEnemies(); markBlast(); freeResolve(); } },
   { id: 'delay', short: 'DLY', name: 'Delay', desc: '+2 to all enemy countdowns',
     use() { enemies.forEach(e => { e.cd = Math.min(9, e.cd + 2); }); rebuildEnemyUI(); } },
   { id: 'stun', short: 'STUN', name: 'Stun', desc: '+4 to the countdown of the enemy closest to attacking',
@@ -579,16 +594,16 @@ const SKILLS = [
     use(i) { if (!timerRunning) { charge[i] = SKILL_MAX; return; } timeLeft = Math.min(15, timeLeft + 5); } }, // refund if timer not armed
   { id: 'doubletime', short: '2TIME', name: 'Double Time', desc: 'Next turn has +5s',
     use() { timeBonus += 5; } },
-  // Board skills mark their cells immediately (visible on the board) and the
-  // marked tiles clear at the next resolution; they do not end the turn.
-  { id: 'blast', short: '3x3', name: 'Blast 3x3', desc: 'Clear a random 3x3 area at turn end', needsBoard: true,
-    use() { markBlast(); } },
-  { id: 'wipe', short: 'WIPE', name: 'Color Wipe', desc: 'Clear all tiles of the most common color at turn end', needsBoard: true,
-    use() { markWipe(); } },
-  { id: 'quake', short: 'QUAKE', name: 'Earthquake', desc: 'Clear a random row at turn end', needsBoard: true,
-    use() { const r = rnd(ROWS); addBonusMarks([...Array(COLS)].map((_, c) => KEY(r, c))); } },
-  { id: 'bolt', short: 'BOLT', name: 'Lightning', desc: 'Clear a random column at turn end', needsBoard: true,
-    use() { const c = rnd(COLS); addBonusMarks([...Array(ROWS)].map((_, r) => KEY(r, c))); } },
+  // Board skills resolve their cells right away as a free move (freeResolve),
+  // then the player turn continues; they never end the turn.
+  { id: 'blast', short: '3x3', name: 'Blast 3x3', desc: 'Clear a random 3x3 area immediately (free move)', needsBoard: true,
+    use() { markBlast(); freeResolve(); } },
+  { id: 'wipe', short: 'WIPE', name: 'Color Wipe', desc: 'Clear all tiles of the most common color immediately (free move)', needsBoard: true,
+    use() { markWipe(); freeResolve(); } },
+  { id: 'quake', short: 'QUAKE', name: 'Earthquake', desc: 'Clear a random row immediately (free move)', needsBoard: true,
+    use() { const r = rnd(ROWS); addBonusMarks([...Array(COLS)].map((_, c) => KEY(r, c))); freeResolve(); } },
+  { id: 'bolt', short: 'BOLT', name: 'Lightning', desc: 'Clear a random column immediately (free move)', needsBoard: true,
+    use() { const c = rnd(COLS); addBonusMarks([...Array(ROWS)].map((_, r) => KEY(r, c))); freeResolve(); } },
   { id: 'transmute', short: 'TRANS', name: 'Transmute', desc: 'Turn the least common color into the most common', needsBoard: true,
     use() { transmute(); } },
   { id: 'shuffle', short: 'SHUF', name: 'Shuffle', desc: 'Shuffle the board (only before your first match)', needsBoard: true,
