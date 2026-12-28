@@ -3,9 +3,10 @@
 //
 // Turn flow: the turn waits untimed until the player's first match, which arms
 // a 10s timer. Chain matches (8-direction swaps, matches in any direction);
-// matched tiles stay locked on the board until the turn ends (timeout or a
-// swap with no new match), then the board resolves: clear -> gravity ->
-// cascade clears. Cleared tiles deal damage and charge the 5 color slots.
+// the marked set is exactly the matches on the board, recalculated after
+// every swap (drag a tile out and its match breaks). The turn ends on timeout
+// or a swap that leaves no match, then the board resolves: clear -> gravity
+// -> cascade clears. Cleared tiles deal damage and charge the 5 color slots.
 // Skills are untied from colors: a slot charges from its color's tiles, and
 // the player assigns any skill from the bag to any slot.
 //
@@ -46,7 +47,7 @@ function floatText(x, y, str, fill = 0xffffff, size = 22, pop = 0) {
   t.anchor.set(0.5); t.x = x; t.y = y;
   fxLayer.addChild(t);
   if (pop) { t.scale.set(pop); tw(t, { sx: 1, sy: 1 }, 0.18); }
-  tw(t, { y: y - 46, alpha: 0 }, 0.8).then(() => t.destroy());
+  tw(t, { y: y - 56, alpha: 0 }, 1.2).then(() => t.destroy());
 }
 // Expanding ring where a hit lands.
 function hitSpark(x, y) {
@@ -269,30 +270,36 @@ const endDrag = () => { drag = null; };
 app.stage.on('pointerup', endDrag);
 app.stage.on('pointerupoutside', endDrag);
 
-// Marks stick to tiles, not cells: a marked tile can be dragged out of its
-// match (it still clears at resolution) to build matches elsewhere.
-function swapMarked(k1, k2) {
-  const a = markedSet.has(k1), b = markedSet.has(k2);
-  if (a === b) return; // both or neither marked: marks stay put
-  if (a) { markedSet.delete(k1); markedSet.add(k2); }
-  else { markedSet.delete(k2); markedSet.add(k1); }
+// Marks are derived, not owned: the marked set is exactly the matches on the
+// board. A tile dragged out of its match unmarks (its old match breaks).
+function applyMarks(matches) {
+  for (const k of markedSet) {
+    if (!matches.has(k)) {
+      const t = board[Math.floor(k / COLS)][k % COLS];
+      if (t) t.sprite.alpha = 1;
+    }
+  }
+  markedSet = matches;
+  for (const k of matches) {
+    board[Math.floor(k / COLS)][k % COLS].sprite.alpha = 0.55; // in a match, clears at resolution
+  }
 }
+function recalcMarks() { applyMarks(findMatches()); }
 
 async function doSwap(r1, c1, r2, c2) {
   if (phase !== 'player' || swapping) return;
   swapping = true;
   swapCells(r1, c1, r2, c2);
-  swapMarked(KEY(r1, c1), KEY(r2, c2));
   await Promise.all([
     tw(board[r1][c1].sprite, { x: sx(c1), y: sy(r1) }, 0.12),
     tw(board[r2][c2].sprite, { x: sx(c2), y: sy(r2) }, 0.12),
   ]);
-  const fresh = [...findMatches()].filter(k => !markedSet.has(k));
-  if (fresh.length === 0) {
-    // No new match: swap back. Once the timer is armed this also ends the
-    // turn; before the first match the turn just waits on.
+  const matches = findMatches();
+  if (matches.size === 0) {
+    // No match anywhere after the swap: swap back with marks untouched. Once
+    // the timer is armed this also ends the turn; before the first match the
+    // turn just waits on.
     swapCells(r1, c1, r2, c2);
-    swapMarked(KEY(r1, c1), KEY(r2, c2));
     await Promise.all([
       tw(board[r1][c1].sprite, { x: sx(c1), y: sy(r1) }, 0.12),
       tw(board[r2][c2].sprite, { x: sx(c2), y: sy(r2) }, 0.12),
@@ -302,11 +309,7 @@ async function doSwap(r1, c1, r2, c2) {
     return;
   }
   timerRunning = true; // first match of the turn starts the 10s countdown
-  for (const k of fresh) {
-    markedSet.add(k);
-    const t = board[Math.floor(k / COLS)][k % COLS];
-    t.sprite.alpha = 0.55; // locked, waiting for resolution
-  }
+  applyMarks(matches);
   swapping = false;
 }
 
@@ -464,13 +467,20 @@ function dealDamage(dmg) {
 }
 
 function checkEnemies() {
-  const before = enemies.length;
-  enemies = enemies.filter(e => e.hp > 0);
-  if (enemies.length === 0 && before > 0) {
-    wave++;
-    spawnWave();
-  } else if (enemies.length !== before) {
-    rebuildEnemyUI();
+  let newDeath = false;
+  for (const e of enemies) {
+    if (e.hp <= 0 && !e.dying) { e.dying = true; newDeath = true; }
+  }
+  rebuildEnemyUI();
+  if (newDeath) {
+    // Dead enemies linger as ghosts so the kill reads, then leave; the next
+    // wave only comes in once the board is actually clear.
+    setTimeout(() => {
+      if (phase === 'over') return;
+      enemies = enemies.filter(e => !e.dying);
+      if (enemies.length === 0) { wave++; spawnWave(); }
+      else rebuildEnemyUI();
+    }, 600);
   }
 }
 
@@ -482,15 +492,18 @@ function spawnWave() {
   enemies = [];
   for (let i = 0; i < n; i++) {
     const hp = 30 + wave * 16 + i * 8;
-    enemies.push({ hp, maxHp: hp, atk: 5 + wave, cd: 2 + (i % 2), maxCd: 2 + (i % 2) });
+    // shownHp trails hp so bars drain visibly; spawnedAt drives the grow-in.
+    enemies.push({ hp, shownHp: hp, maxHp: hp, atk: 5 + wave, cd: 2 + (i % 2), maxCd: 2 + (i % 2), spawnedAt: performance.now() });
   }
   rebuildEnemyUI();
+  if (phase !== 'init') floatText(280, 400, 'Wave ' + wave, 0xffd700, 48, 1.6);
 }
 
 async function enemyPhase() {
   if (phase === 'over') return;
   let hit = 0;
   for (const e of enemies) {
+    if (e.hp <= 0) continue; // dying enemies don't attack
     e.cd--;
     if (e.cd <= 0) { hit += e.atk; e.cd = e.maxCd; }
   }
@@ -579,10 +592,7 @@ function transmute() {
         board[r][c].sprite.texture = tileTextures[top];
       }
     }
-    for (const k of findMatches()) { // matches created by the swap clear at resolution
-      markedSet.add(k);
-      board[Math.floor(k / COLS)][k % COLS].sprite.alpha = 0.55;
-    }
+    recalcMarks(); // matches made (and broken) by the color change
   }
 }
 let loadout = ['dmgAll', 'delay', 'heal', 'blast', 'snipe']; // one skill id per color slot
@@ -609,12 +619,10 @@ function findSwap() {
     for (const [dr, dc] of dirs) {
       const r2 = r + dr, c2 = c + dc;
       if (!inb(r2, c2)) continue;
-      // Mirror doSwap exactly (marks move with tiles), else the probe can
-      // accept a swap doSwap rejects -> revert would end the turn early.
       swapCells(r, c, r2, c2);
-      swapMarked(KEY(r, c), KEY(r2, c2));
+      // Productive swap: at least one newly matched tile (doSwap itself
+      // accepts anything that leaves a match, but that would churn).
       const ok = [...findMatches()].some(k => !markedSet.has(k));
-      swapMarked(KEY(r, c), KEY(r2, c2));
       swapCells(r, c, r2, c2);
       if (ok) return [r, c, r2, c2];
     }
@@ -716,39 +724,42 @@ function rebuildEnemyUI() {
   // Rank reads at a glance, no words: gold border/heart = most HP, light =
   // least HP, red sword = hardest hitter, green sword = softest. Red border
   // always means "attacks next turn".
-  const hps = enemies.map(e => e.hp), atks = enemies.map(e => e.atk);
+  const hps = enemies.map(e => e.shownHp), atks = enemies.map(e => e.atk);
   const maxHp = Math.max(...hps), minHp = Math.min(...hps);
   const maxAtk = Math.max(...atks), minAtk = Math.min(...atks);
   const hpSpread = maxHp !== minHp, atkSpread = maxAtk !== minAtk;
-  const topHp = Math.max(...enemies.map(e => e.maxHp)); // size anchor: 0 HP -> 0.4x, this -> 1x
+  const topHp = Math.max(...enemies.map(e => e.maxHp)); // size anchor: 0 HP -> 0.6x, this -> 1x
+  const now = performance.now();
   const w = 96, h = 84, gap = 10;
   let x = (560 - (enemies.length * w + (enemies.length - 1) * gap)) / 2;
   for (const e of enemies) {
     const g = new PIXI.Container();
-    // Card size tracks current HP: full-size at the wave's highest max HP,
-    // shrinking toward 0.6x as the enemy approaches 0 HP.
-    const s = 0.6 + 0.4 * Math.max(0, e.hp) / topHp;
+    // Card size tracks shownHp (drains visibly): full-size at the wave's
+    // highest max HP, shrinking toward 0.6x near death. New enemies grow in.
+    let s = 0.6 + 0.4 * Math.max(0, e.shownHp) / topHp;
+    s *= Math.min(1, (now - e.spawnedAt) / 400);
     g.pivot.set(w / 2, h / 2); // scale around the card center, layout stays put
     g.scale.set(s);
+    if (e.dying) g.alpha = 0.35; // ghost on the way out
     g.x = x + w / 2; g.y = 62 + h / 2;
     e.fx = x + w / 2; e.fy = 62 + 24; // hit-effect anchor (layout coords)
     const border = e.cd <= 1 ? 0xff5555
-      : hpSpread && e.hp === maxHp ? 0xffd700
-      : hpSpread && e.hp === minHp ? 0xdddddd : 0x555577;
+      : hpSpread && e.shownHp === maxHp ? 0xffd700
+      : hpSpread && e.shownHp === minHp ? 0xdddddd : 0x555577;
     const bg = new PIXI.Graphics();
     bg.lineStyle(2, border);
     bg.beginFill(0x2d2d44);
     bg.drawRoundedRect(0, 0, w, h, 10);
     bg.endFill();
     bg.beginFill(0x442222).drawRect(8, h - 18, w - 16, 8).endFill();
-    bg.beginFill(0xee6666).drawRect(8, h - 18, (w - 16) * Math.max(0, e.hp) / e.maxHp, 8).endFill();
+    bg.beginFill(0xee6666).drawRect(8, h - 18, (w - 16) * Math.max(0, e.shownHp) / e.maxHp, 8).endFill();
     g.addChild(bg);
     const cd = new PIXI.Text(String(e.cd), { fontFamily: 'Arial', fontSize: 30, fontWeight: 'bold', fill: e.cd <= 1 ? 0xff6666 : 0xffffff });
     cd.anchor.set(0.5); cd.x = w / 2; cd.y = 26;
     g.addChild(cd);
-    const hpCol = hpSpread && e.hp === maxHp ? 0xffd700 : hpSpread && e.hp === minHp ? 0xdddddd : 0xaaaacc;
+    const hpCol = hpSpread && e.shownHp === maxHp ? 0xffd700 : hpSpread && e.shownHp === minHp ? 0xdddddd : 0xaaaacc;
     const atkCol = atkSpread && e.atk === maxAtk ? 0xff6666 : atkSpread && e.atk === minAtk ? 0x66dd66 : 0xaaaacc;
-    const hpT = new PIXI.Text('♥ ' + Math.max(0, e.hp), { fontFamily: 'Arial', fontSize: 13, fontWeight: 'bold', fill: hpCol });
+    const hpT = new PIXI.Text('♥ ' + Math.max(0, Math.round(e.shownHp)), { fontFamily: 'Arial', fontSize: 13, fontWeight: 'bold', fill: hpCol });
     hpT.anchor.set(0, 0); hpT.x = 8; hpT.y = h - 38;
     g.addChild(hpT);
     const atkT = new PIXI.Text('⚔ ' + e.atk, { fontFamily: 'Arial', fontSize: 13, fontWeight: 'bold', fill: atkCol });
@@ -758,6 +769,23 @@ function rebuildEnemyUI() {
     x += w + gap;
   }
 }
+
+// HP bars drain toward real HP and new cards grow in; rebuild only while
+// something is actually animating.
+app.ticker.add(dt => {
+  const step = dt / 60;
+  const now = performance.now();
+  let anim = false;
+  for (const e of enemies) {
+    if (e.shownHp !== e.hp) {
+      const d = 90 * step; // HP per second drain speed
+      e.shownHp += Math.sign(e.hp - e.shownHp) * Math.min(Math.abs(e.hp - e.shownHp), d);
+      anim = true;
+    }
+    if (now - e.spawnedAt < 450) anim = true;
+  }
+  if (anim) rebuildEnemyUI();
+});
 
 function gameOver() {
   phase = 'over';
