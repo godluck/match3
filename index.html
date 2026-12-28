@@ -8,14 +8,24 @@
 </head>
 <body>
   <div id="game"></div>
+  <button id="bagBtn" type="button">Skill bag</button>
   <div id="help">
     Drag a tile toward any of 8 neighbors (or click two tiles) to swap.
-    Match 3+ in a row — horizontal, vertical, or diagonal.<br>
+    Match 3+ in a row — horizontal, vertical, or diagonal. Matched tiles can
+    still be dragged; their mark moves with them.<br>
     The 10s timer starts only after your first match — take your time finding it.
     After that, a swap with no new match ends your turn. Cascade clears count half.
-    Cleared tiles charge the 5 skills (keys 1–5): red = damage all,
-    blue = delay enemy attacks, green = heal, yellow = 3×3 blast (ends turn),
-    purple = snipe the strongest enemy.
+    Cleared tiles charge the 5 color slots (keys 1–5). Open the Skill bag to
+    put any skill in any slot.
+  </div>
+  <div id="bag" class="hidden">
+    <div id="bagPanel">
+      <h3>Skill bag</h3>
+      <p>Pick a skill, then a color slot. Slots charge from their own color's tiles.</p>
+      <div id="skillList"></div>
+      <div id="slotRow" class="hidden"></div>
+      <button id="bagClose" type="button">Close</button>
+    </div>
   </div>
   <script src="pixi.min.js"></script>
   <script src="game.js"></script>

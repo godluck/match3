@@ -5,7 +5,9 @@
 // a 10s timer. Chain matches (8-direction swaps, matches in any direction);
 // matched tiles stay locked on the board until the turn ends (timeout or a
 // swap with no new match), then the board resolves: clear -> gravity ->
-// cascade clears. Cleared tiles deal damage and charge 4 skills.
+// cascade clears. Cleared tiles deal damage and charge the 5 color slots.
+// Skills are untied from colors: a slot charges from its color's tiles, and
+// the player assigns any skill from the bag to any slot.
 //
 // Balance (from `node sim.js`, 5000 turns/setting, random moves = lower bound):
 // with 5 colors, plain random refill is enough to keep cascades sane (~7
@@ -47,7 +49,9 @@ let charge = Array(NC).fill(0);
 let playerHP = 100;
 let wave = 1;
 let enemies = [];          // { hp, maxHp, atk, cd, maxCd }
-let pendingBlast = false;  // yellow skill arms a 3x3 clear at resolution
+let pendingBlast = false;  // blast skill arms a 3x3 clear at resolution
+let pendingWipe = false;   // wipe skill arms a most-common-color clear
+let playerShield = 0;      // absorbs incoming enemy damage
 
 // ---- tiny tween engine (driven by the Pixi ticker) ----
 const tweens = [];
@@ -192,7 +196,6 @@ uiLayer.addChild(selBox);
 function onTileDown(tile, e) {
   if (phase !== 'player' || swapping) return;
   const { r, c } = tile;
-  if (markedSet.has(KEY(r, c))) return; // matched tiles are locked until resolution
   drag = { r, c, x: e.global.x, y: e.global.y, id: e.pointerId };
   if (sel && sel.r === r && sel.c === c) { sel = null; selBox.visible = false; return; }
   if (sel && Math.max(Math.abs(sel.r - r), Math.abs(sel.c - c)) === 1) {
@@ -227,11 +230,20 @@ const endDrag = () => { drag = null; };
 app.stage.on('pointerup', endDrag);
 app.stage.on('pointerupoutside', endDrag);
 
+// Marks stick to tiles, not cells: a marked tile can be dragged out of its
+// match (it still clears at resolution) to build matches elsewhere.
+function swapMarked(k1, k2) {
+  const a = markedSet.has(k1), b = markedSet.has(k2);
+  if (a === b) return; // both or neither marked: marks stay put
+  if (a) { markedSet.delete(k1); markedSet.add(k2); }
+  else { markedSet.delete(k2); markedSet.add(k1); }
+}
+
 async function doSwap(r1, c1, r2, c2) {
   if (phase !== 'player' || swapping) return;
-  if (markedSet.has(KEY(r1, c1)) || markedSet.has(KEY(r2, c2))) return;
   swapping = true;
   swapCells(r1, c1, r2, c2);
+  swapMarked(KEY(r1, c1), KEY(r2, c2));
   await Promise.all([
     tw(board[r1][c1].sprite, { x: sx(c1), y: sy(r1) }, 0.12),
     tw(board[r2][c2].sprite, { x: sx(c2), y: sy(r2) }, 0.12),
@@ -241,6 +253,7 @@ async function doSwap(r1, c1, r2, c2) {
     // No new match: swap back. Once the timer is armed this also ends the
     // turn; before the first match the turn just waits on.
     swapCells(r1, c1, r2, c2);
+    swapMarked(KEY(r1, c1), KEY(r2, c2));
     await Promise.all([
       tw(board[r1][c1].sprite, { x: sx(c1), y: sy(r1) }, 0.12),
       tw(board[r2][c2].sprite, { x: sx(c2), y: sy(r2) }, 0.12),
@@ -271,6 +284,7 @@ async function resolveBoard() {
   const full = Array(NC).fill(0), half = Array(NC).fill(0); // player-marked vs cascade tiles
   let rounds = 0;
   if (pendingBlast) { pendingBlast = false; markBlast(); }
+  if (pendingWipe) { pendingWipe = false; markWipe(); }
   while (markedSet.size > 0) {
     rounds++;
     const fast = rounds > 1; // cascades run long (sim.js), so play them snappy
@@ -311,6 +325,15 @@ function markBlast() {
   const cr = 1 + rnd(ROWS - 2), cc = 1 + rnd(COLS - 2);
   for (let dr = -1; dr <= 1; dr++) for (let dc = -1; dc <= 1; dc++) {
     markedSet.add(KEY(cr + dr, cc + dc));
+  }
+}
+
+function markWipe() {
+  const counts = Array(NC).fill(0);
+  for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) counts[board[r][c].color]++;
+  const top = counts.indexOf(Math.max(...counts));
+  for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) {
+    if (board[r][c].color === top) markedSet.add(KEY(r, c));
   }
 }
 
@@ -413,7 +436,9 @@ async function enemyPhase() {
     if (e.cd <= 0) { hit += e.atk; e.cd = e.maxCd; }
   }
   if (hit > 0) {
-    playerHP -= hit;
+    const absorbed = Math.min(playerShield, hit);
+    playerShield -= absorbed;
+    playerHP -= hit - absorbed;
     flash.alpha = 0.3;
     tw(flash, { alpha: 0 }, 0.4);
   }
@@ -425,19 +450,46 @@ async function enemyPhase() {
   phase = 'player';
 }
 
-// ---- skills (keys 1-4, charged by clearing tiles of that color) ----
+// ---- skills ----
+// Skill bag: skills are not tied to colors. Each of the 5 color slots charges
+// from its own tiles; the player assigns any skill to any slot (BAG button).
+// needsBoard skills touch the board, so they only work during the player phase.
+const strongest = () => enemies.filter(e => e.hp > 0).sort((a, b) => b.hp - a.hp)[0];
+const weakest = () => enemies.filter(e => e.hp > 0).sort((a, b) => a.hp - b.hp)[0];
+const SKILLS = [
+  { id: 'dmgAll', short: 'DMG', name: 'Damage All', desc: '45 damage to every enemy',
+    use() { enemies.forEach(e => { e.hp -= 45; }); checkEnemies(); } },
+  { id: 'snipe', short: 'SNIP', name: 'Snipe', desc: '35 damage to the strongest enemy',
+    use() { const t = strongest(); if (t) { t.hp -= 35; checkEnemies(); } } },
+  { id: 'execute', short: 'EXEC', name: 'Execute', desc: '30 damage to the weakest enemy',
+    use() { const t = weakest(); if (t) { t.hp -= 30; checkEnemies(); } } },
+  { id: 'delay', short: 'DLY', name: 'Delay', desc: '+2 to all enemy countdowns',
+    use() { enemies.forEach(e => { e.cd = Math.min(9, e.cd + 2); }); rebuildEnemyUI(); } },
+  { id: 'stun', short: 'STUN', name: 'Stun', desc: '+4 to the countdown of the enemy closest to attacking',
+    use() { const t = [...enemies].sort((a, b) => a.cd - b.cd)[0]; if (t) { t.cd = Math.min(9, t.cd + 4); rebuildEnemyUI(); } } },
+  { id: 'weaken', short: 'WKN', name: 'Weaken', desc: 'All enemies -2 ATK (min 1)',
+    use() { enemies.forEach(e => { e.atk = Math.max(1, e.atk - 2); }); rebuildEnemyUI(); } },
+  { id: 'heal', short: 'HEAL', name: 'Heal', desc: 'Restore 30 HP',
+    use() { playerHP = Math.min(100, playerHP + 30); } },
+  { id: 'shield', short: 'SHLD', name: 'Shield', desc: 'Absorb the next 25 damage',
+    use() { playerShield += 25; } },
+  { id: 'charge', short: 'CHG', name: 'Overcharge', desc: '+8 charge to all other slots',
+    use(i) { for (let j = 0; j < NC; j++) if (j !== i) charge[j] = Math.min(SKILL_MAX, charge[j] + 8); } },
+  { id: 'blast', short: '3x3', name: 'Blast 3x3', desc: 'Clear a random 3x3 area (ends turn)', needsBoard: true,
+    use() { pendingBlast = true; endTurn(); } },
+  { id: 'wipe', short: 'WIPE', name: 'Color Wipe', desc: 'Clear all tiles of the most common color (ends turn)', needsBoard: true,
+    use() { pendingWipe = true; endTurn(); } },
+  { id: 'shuffle', short: 'SHUF', name: 'Shuffle', desc: 'Shuffle the board (only before your first match)', needsBoard: true,
+    use(i) { if (markedSet.size > 0) { charge[i] = SKILL_MAX; return; } shuffleBoard(); } }, // refund if mid-turn
+];
+let loadout = ['dmgAll', 'delay', 'heal', 'blast', 'snipe']; // one skill id per color slot
+
 function useSkill(i) {
-  if (charge[i] < SKILL_MAX || phase === 'over' || phase === 'init') return;
-  if (i === 3 && phase !== 'player') return; // blast needs a live board turn
+  if (phase === 'over' || phase === 'init' || charge[i] < SKILL_MAX) return;
+  const skill = SKILLS.find(s => s.id === loadout[i]);
+  if (skill.needsBoard && phase !== 'player') return;
   charge[i] = 0;
-  if (i === 0) { enemies.forEach(e => { e.hp -= 45; }); checkEnemies(); } // ~1 turn of damage
-  if (i === 1) { enemies.forEach(e => { e.cd = Math.min(9, e.cd + 2); }); rebuildEnemyUI(); }
-  if (i === 2) { playerHP = Math.min(100, playerHP + 30); }
-  if (i === 3) { pendingBlast = true; endTurn(); }
-  if (i === 4) { // snipe: focus fire to finish the strongest enemy
-    const target = enemies.filter(e => e.hp > 0).sort((a, b) => b.hp - a.hp)[0];
-    if (target) { target.hp -= 35; checkEnemies(); }
-  }
+  skill.use(i);
   updateHUD();
 }
 window.addEventListener('keydown', e => {
@@ -467,7 +519,7 @@ function updateHUD() {
   hpBar.clear();
   hpBar.beginFill(0x442222).drawRect(12, 34, 220, 10).endFill();
   hpBar.beginFill(0x66dd66).drawRect(12, 34, 220 * Math.max(0, playerHP) / 100, 10).endFill();
-  hpText.text = `HP ${Math.max(0, playerHP)}`;
+  hpText.text = `HP ${Math.max(0, playerHP)}${playerShield > 0 ? ` (+${playerShield})` : ''}`;
   waveText.text = `Wave ${wave}`;
   rebuildSkills();
 }
@@ -486,13 +538,13 @@ function drawTimer() {
   timeText.text = timeLeft.toFixed(1) + 's';
 }
 
-const SKILL_NAMES = ['DMG', 'DLY', 'HEAL', '3x3', 'SNIP'];
 function rebuildSkills() {
   skillLayer.removeChildren().forEach(c => c.destroy({ children: true }));
   for (let i = 0; i < NC; i++) {
+    const skill = SKILLS.find(s => s.id === loadout[i]);
     const ready = charge[i] >= SKILL_MAX;
     const g = new PIXI.Container();
-    g.x = 70 + i * 105; g.y = 716;
+    g.x = 70 + i * 105; g.y = 706;
     const bg = new PIXI.Graphics();
     bg.lineStyle(ready ? 3 : 1, ready ? 0xffffff : 0x555577);
     bg.beginFill(COLOR_HEX[i], ready ? 1 : 0.3);
@@ -502,10 +554,11 @@ function rebuildSkills() {
     const key = new PIXI.Text(String(i + 1), { fontFamily: 'Arial', fontSize: 20, fontWeight: 'bold', fill: 0xffffff });
     key.anchor.set(0.5);
     g.addChild(key);
-    const label = new PIXI.Text(
-      ready ? SKILL_NAMES[i] : `${charge[i]}/${SKILL_MAX}`,
-      { fontFamily: 'Arial', fontSize: 11, fill: ready ? 0xffffff : 0x8888aa });
-    label.anchor.set(0.5, 0); label.y = 32;
+    const name = new PIXI.Text(skill.short, { fontFamily: 'Arial', fontSize: 10, fontWeight: 'bold', fill: ready ? 0xffffff : 0x8888aa });
+    name.anchor.set(0.5, 0); name.y = 31;
+    g.addChild(name);
+    const label = new PIXI.Text(ready ? 'READY' : `${charge[i]}/${SKILL_MAX}`, { fontFamily: 'Arial', fontSize: 10, fill: 0x8888aa });
+    label.anchor.set(0.5, 0); label.y = 43;
     g.addChild(label);
     g.eventMode = 'static';
     g.cursor = ready ? 'pointer' : 'default';
@@ -516,24 +569,44 @@ function rebuildSkills() {
 
 function rebuildEnemyUI() {
   enemyLayer.removeChildren().forEach(c => c.destroy({ children: true }));
+  // Rank tags so the player can read strongest/weakest at a glance:
+  // gold border + HP▲ = most HP, light border + HP▽ = least HP,
+  // ATK▲ red = hits hardest, ATK▽ green = hits softest.
+  const hps = enemies.map(e => e.hp), atks = enemies.map(e => e.atk);
+  const maxHp = Math.max(...hps), minHp = Math.min(...hps);
+  const maxAtk = Math.max(...atks), minAtk = Math.min(...atks);
+  const hpSpread = maxHp !== minHp, atkSpread = maxAtk !== minAtk;
   const w = 96, h = 84, gap = 10;
   let x = (560 - (enemies.length * w + (enemies.length - 1) * gap)) / 2;
   for (const e of enemies) {
     const g = new PIXI.Container();
     g.x = x; g.y = 62;
+    const border = e.cd <= 1 ? 0xff5555
+      : hpSpread && e.hp === maxHp ? 0xffd700
+      : hpSpread && e.hp === minHp ? 0xdddddd : 0x555577;
     const bg = new PIXI.Graphics();
-    bg.lineStyle(2, e.cd <= 1 ? 0xff5555 : 0x555577);
+    bg.lineStyle(2, border);
     bg.beginFill(0x2d2d44);
     bg.drawRoundedRect(0, 0, w, h, 10);
     bg.endFill();
     bg.beginFill(0x442222).drawRect(8, h - 18, w - 16, 8).endFill();
     bg.beginFill(0xee6666).drawRect(8, h - 18, (w - 16) * Math.max(0, e.hp) / e.maxHp, 8).endFill();
     g.addChild(bg);
+    const tag = (txt, fill, right) => {
+      const t = new PIXI.Text(txt, { fontFamily: 'Arial', fontSize: 9, fontWeight: 'bold', fill });
+      t.anchor.set(right ? 1 : 0, 0);
+      t.x = right ? w - 5 : 5; t.y = 3;
+      g.addChild(t);
+    };
+    if (hpSpread && e.hp === maxHp) tag('HP▲ MAX', 0xffd700, false);
+    if (hpSpread && e.hp === minHp) tag('HP▽ LOW', 0xdddddd, false);
+    if (atkSpread && e.atk === maxAtk) tag('ATK▲', 0xff6666, true);
+    if (atkSpread && e.atk === minAtk) tag('ATK▽', 0x66dd66, true);
     const cd = new PIXI.Text(String(e.cd), { fontFamily: 'Arial', fontSize: 30, fontWeight: 'bold', fill: e.cd <= 1 ? 0xff6666 : 0xffffff });
-    cd.anchor.set(0.5); cd.x = w / 2; cd.y = 26;
+    cd.anchor.set(0.5); cd.x = w / 2; cd.y = 28;
     g.addChild(cd);
     const info = new PIXI.Text(`HP ${Math.max(0, e.hp)}  ATK ${e.atk}`, { fontFamily: 'Arial', fontSize: 11, fill: 0xaaaacc });
-    info.anchor.set(0.5, 0); info.x = w / 2; info.y = 48;
+    info.anchor.set(0.5, 0); info.x = w / 2; info.y = 50;
     g.addChild(info);
     enemyLayer.addChild(g);
     x += w + gap;
@@ -555,6 +628,54 @@ function gameOver() {
   g.on('pointerdown', () => location.reload());
   app.stage.addChild(g);
 }
+
+// ---- skill bag UI (HTML overlay: pick a skill, then a color slot) ----
+let pickedSkill = null;
+const bagEl = document.getElementById('bag');
+const skillListEl = document.getElementById('skillList');
+const slotRowEl = document.getElementById('slotRow');
+
+function renderBag() {
+  skillListEl.innerHTML = '';
+  SKILLS.forEach((s, idx) => {
+    const d = document.createElement('div');
+    d.className = 'skillCard' + (pickedSkill === idx ? ' picked' : '');
+    const b = document.createElement('b');
+    b.textContent = s.name;
+    const span = document.createElement('span');
+    span.textContent = s.desc;
+    d.append(b, span);
+    d.onclick = () => { pickedSkill = idx; renderBag(); renderSlotRow(); };
+    skillListEl.appendChild(d);
+  });
+}
+
+function renderSlotRow() {
+  slotRowEl.classList.remove('hidden');
+  slotRowEl.innerHTML = '';
+  COLOR_HEX.forEach((hex, i) => {
+    const btn = document.createElement('button');
+    btn.style.background = '#' + hex.toString(16).padStart(6, '0');
+    btn.textContent = `${i + 1}: ${SKILLS.find(s => s.id === loadout[i]).name}`;
+    btn.onclick = () => {
+      loadout[i] = SKILLS[pickedSkill].id;
+      pickedSkill = null;
+      rebuildSkills();
+      closeBag();
+    };
+    slotRowEl.appendChild(btn);
+  });
+}
+
+function closeBag() { bagEl.classList.add('hidden'); pickedSkill = null; }
+document.getElementById('bagBtn').onclick = () => {
+  pickedSkill = null;
+  slotRowEl.classList.add('hidden');
+  renderBag();
+  bagEl.classList.remove('hidden');
+};
+document.getElementById('bagClose').onclick = closeBag;
+bagEl.onclick = e => { if (e.target === bagEl) closeBag(); };
 
 // ---- start ----
 genBoard();
