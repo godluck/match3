@@ -8,17 +8,18 @@
 // cascade clears. Cleared tiles deal damage and charge 4 skills.
 //
 // Balance (from `node sim.js`, 5000 turns/setting, random moves = lower bound):
-// a 3-4 move turn clears ~75-85 tiles, ~85% of them from cascades. So
-// player-marked tiles count 1, cascade tiles 0.5 -> ~45 dmg and ~11 charge per
-// color per turn. Enemy HP/ATK below are tuned for a wave to take ~2-3 turns
-// and idle play to die in ~14 turns at wave 1, ramping from there.
+// with 5 colors, plain random refill is enough to keep cascades sane (~7
+// rounds, ~40 dmg and ~8 charge per color per 3-4 move turn), so no
+// match-free refill is needed. Player-marked tiles count 1, cascade tiles
+// 0.5. Enemy HP/ATK below are tuned for a wave to take ~2-3 turns and idle
+// play to die in ~14 turns at wave 1, ramping from there.
 'use strict';
 
-const ROWS = 8, COLS = 8, TS = 64, NC = 4;
+const ROWS = 8, COLS = 8, TS = 64, NC = 5;
 const BOARD_X = 24, BOARD_Y = 160;
 const TURN_TIME = 10;
-const COLOR_HEX = [0xe74c3c, 0x3498db, 0x2ecc71, 0xf1c40f]; // red blue green yellow
-const SKILL_MAX = 20; // ~2 turns of per-color charge
+const COLOR_HEX = [0xe74c3c, 0x3498db, 0x2ecc71, 0xf1c40f, 0x9b59b6]; // red blue green yellow purple
+const SKILL_MAX = 20; // ~2.5 turns of per-color charge
 const KEY = (r, c) => r * COLS + c;
 const inb = (r, c) => r >= 0 && r < ROWS && c >= 0 && c < COLS;
 const rnd = n => Math.floor(Math.random() * n);
@@ -42,7 +43,7 @@ let sel = null;            // selected cell { r, c }
 let swapping = false;
 let timeLeft = TURN_TIME;
 let timerRunning = false;  // arms on the player's first match each turn
-let charge = [0, 0, 0, 0];
+let charge = Array(NC).fill(0);
 let playerHP = 100;
 let wave = 1;
 let enemies = [];          // { hp, maxHp, atk, cd, maxCd }
@@ -105,10 +106,9 @@ function makeTile(color, r, c) {
 const colAt = (r, c) => (inb(r, c) && board[r] && board[r][c] ? board[r][c].color : -1);
 
 // Would placing `color` at (r,c) create a run of 3 through it? Empty cells
-// stop the count (they get checked when filled). Keeps generated/refilled
-// boards match-free: with 4 colors + diagonal matches, random refill
-// avalanches ~7 boards per turn (measured in sim.js), so cascades must come
-// only from falling tiles.
+// stop the count (they get checked when filled). Used only for the initial
+// board; refills are plain random because 5 colors keep cascades bounded
+// (measured in sim.js).
 function createsMatchAt(r, c, color) {
   const dirs = [[0, 1], [1, 0], [1, 1], [1, -1]];
   for (const [dr, dc] of dirs) {
@@ -268,7 +268,7 @@ function endTurn() {
 // ---- board resolution: clear marked -> gravity -> cascades ----
 async function resolveBoard() {
   while (swapping) await wait(0.05); // let an in-flight swap settle first
-  const full = [0, 0, 0, 0], half = [0, 0, 0, 0]; // player-marked vs cascade tiles
+  const full = Array(NC).fill(0), half = Array(NC).fill(0); // player-marked vs cascade tiles
   let rounds = 0;
   if (pendingBlast) { pendingBlast = false; markBlast(); }
   while (markedSet.size > 0) {
@@ -328,12 +328,12 @@ function applyGravity() {
       }
     }
   }
-  // Refill empties with match-free tiles (bottom empty first, so the spawn
-  // stack above the board lines up with where each tile lands).
+  // Refill empties with random tiles (bottom empty first, so the spawn stack
+  // above the board lines up with where each tile lands).
   const spawnIdx = new Array(COLS).fill(0);
   for (let r = ROWS - 1; r >= 0; r--) for (let c = 0; c < COLS; c++) {
     if (!board[r][c]) {
-      const t = makeTile(safeColor(r, c), r, c);
+      const t = makeTile(rnd(NC), r, c);
       t.sprite.x = sx(c);
       t.sprite.y = BOARD_Y - ++spawnIdx[c] * TS;
       board[r][c] = t;
@@ -394,7 +394,7 @@ function checkEnemies() {
 }
 
 function spawnWave() {
-  // Tuned from sim.js: ~45 player dmg/turn -> wave 1 group (~100 HP) takes
+  // Tuned from sim.js: ~40 player dmg/turn -> wave 1 group (~100 HP) takes
   // ~2-3 turns; group dps ~7/turn at wave 1 kills an idle player in ~14 turns.
   const n = Math.min(2 + Math.floor((wave - 1) / 2), 5);
   enemies = [];
@@ -434,10 +434,14 @@ function useSkill(i) {
   if (i === 1) { enemies.forEach(e => { e.cd = Math.min(9, e.cd + 2); }); rebuildEnemyUI(); }
   if (i === 2) { playerHP = Math.min(100, playerHP + 30); }
   if (i === 3) { pendingBlast = true; endTurn(); }
+  if (i === 4) { // snipe: focus fire to finish the strongest enemy
+    const target = enemies.filter(e => e.hp > 0).sort((a, b) => b.hp - a.hp)[0];
+    if (target) { target.hp -= 35; checkEnemies(); }
+  }
   updateHUD();
 }
 window.addEventListener('keydown', e => {
-  const i = '1234'.indexOf(e.key);
+  const i = '12345'.indexOf(e.key);
   if (i >= 0) useSkill(i);
 });
 
@@ -482,13 +486,13 @@ function drawTimer() {
   timeText.text = timeLeft.toFixed(1) + 's';
 }
 
-const SKILL_NAMES = ['DMG', 'DLY', 'HEAL', '3x3'];
+const SKILL_NAMES = ['DMG', 'DLY', 'HEAL', '3x3', 'SNIP'];
 function rebuildSkills() {
   skillLayer.removeChildren().forEach(c => c.destroy({ children: true }));
   for (let i = 0; i < NC; i++) {
     const ready = charge[i] >= SKILL_MAX;
     const g = new PIXI.Container();
-    g.x = 80 + i * 140; g.y = 716;
+    g.x = 70 + i * 105; g.y = 716;
     const bg = new PIXI.Graphics();
     bg.lineStyle(ready ? 3 : 1, ready ? 0xffffff : 0x555577);
     bg.beginFill(COLOR_HEX[i], ready ? 1 : 0.3);

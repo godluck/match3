@@ -4,7 +4,9 @@
 // Usage: node sim.js [turnsPerSetting]
 'use strict';
 
-const ROWS = 8, COLS = 8, NC = 4;
+const ROWS = 8, COLS = 8;
+let NC = 4;              // tile colors, from argv
+let SAFE_REFILL = true;  // match-free refill vs pure random, from argv
 const inb = (r, c) => r >= 0 && r < ROWS && c >= 0 && c < COLS;
 const rnd = n => Math.floor(Math.random() * n);
 const DIRS = [[0, 1], [1, 0], [1, 1], [1, -1]];
@@ -108,9 +110,10 @@ function resolveBoard(b, marked) {
         }
       }
     }
-    // Refill with match-free tiles (fallback: any color if all 4 would match).
+    // Refill: safe = match-free tiles (fallback: any color if all would match).
     for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) {
       if (b[r][c] < 0) {
+        if (!SAFE_REFILL) { b[r][c] = rnd(NC); continue; }
         const ok = [];
         for (let v = 0; v < NC; v++) if (!createsMatch(b, r, c, v)) ok.push(v);
         b[r][c] = ok.length > 0 ? ok[rnd(ok.length)] : rnd(NC);
@@ -136,13 +139,17 @@ function shuffle(b) {
 }
 
 const TURNS = +process.argv[2] || 5000;
-console.log(`turns per setting: ${TURNS} (random move choice = lower bound; humans play better)`);
+NC = +process.argv[3] || 4;
+SAFE_REFILL = (process.argv[4] || 'safe') === 'safe';
+console.log(`config: ${NC} colors, ${SAFE_REFILL ? 'match-free' : 'RANDOM'} refill, ${TURNS} turns/setting (random move choice = lower bound)`);
 for (const M of [1, 2, 3, 4, 5, 6]) {
   const b = gen();
-  let sumT = 0, sumC = 0, sumR = 0, dead = 0;
+  let sumT = 0, sumC = 0, sumR = 0, dead = 0, sumOpen = 0;
   const totals = [];
   for (let t = 0; t < TURNS; t++) {
-    if (validMoves(b, new Set()).length === 0) { shuffle(b); dead++; }
+    const open = validMoves(b, new Set()).length;
+    if (open === 0) { shuffle(b); dead++; }
+    sumOpen += open;
     const marked = new Set();
     for (let m = 0; m < M; m++) {
       const moves = validMoves(b, marked);
@@ -161,5 +168,6 @@ for (const M of [1, 2, 3, 4, 5, 6]) {
   const avg = totals.reduce((a, v) => a + v, 0) / TURNS;
   console.log(
     `moves/turn=${M}  avgTotal=${(sumT / TURNS).toFixed(1)}  avgCascade=${(sumC / TURNS).toFixed(1)}` +
-    `  avgRounds=${(sumR / TURNS).toFixed(2)}  dmgAvg=${avg.toFixed(1)} dmgP50=${p(0.5)} dmgP90=${p(0.9)}  deadBoards=${dead}`);
+    `  avgRounds=${(sumR / TURNS).toFixed(2)}  dmgAvg=${avg.toFixed(1)} dmgP50=${p(0.5)} dmgP90=${p(0.9)}` +
+    `  openMoves=${(sumOpen / TURNS).toFixed(0)}  deadBoards=${dead}`);
 }
