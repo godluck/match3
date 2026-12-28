@@ -470,19 +470,22 @@ async function enemyPhase() {
 const strongest = () => enemies.filter(e => e.hp > 0).sort((a, b) => b.hp - a.hp)[0];
 const weakest = () => enemies.filter(e => e.hp > 0).sort((a, b) => a.hp - b.hp)[0];
 const sd = base => Math.round(base * dmgMult()); // scaled skill damage
+// Damage balance: single-target 70 > AoE 25 x N enemies (50-125 total,
+// wave-size dependent) > execute 50 (finisher on the weakest). Sacrifice
+// pays 5 HP for +20 over Snipe.
 const SKILLS = [
-  { id: 'dmgAll', short: 'DMG', name: 'Damage All', desc: () => `${sd(45)} damage to every enemy`,
-    use() { enemies.forEach(e => { e.hp -= sd(45); }); checkEnemies(); } },
-  { id: 'snipe', short: 'SNIP', name: 'Snipe', desc: () => `${sd(40)} damage to the strongest enemy`,
-    use() { const t = strongest(); if (t) { t.hp -= sd(40); checkEnemies(); } } },
-  { id: 'execute', short: 'EXEC', name: 'Execute', desc: () => `${sd(35)} damage to the weakest enemy`,
-    use() { const t = weakest(); if (t) { t.hp -= sd(35); checkEnemies(); } } },
-  { id: 'drain', short: 'DRAIN', name: 'Drain', desc: () => `${sd(20)} damage to the strongest enemy, heal that much`,
-    use() { const t = strongest(); if (t) { const d = Math.min(t.hp, sd(20)); t.hp -= d; playerHP = Math.min(100, playerHP + d); checkEnemies(); } } },
-  { id: 'sacrifice', short: 'SACR', name: 'Sacrifice', desc: () => `Lose 10 HP, deal ${sd(50)} to the strongest enemy`,
-    use() { playerHP = Math.max(1, playerHP - 10); const t = strongest(); if (t) { t.hp -= sd(50); checkEnemies(); } } },
-  { id: 'meteor', short: 'METEO', name: 'Meteor', desc: () => `${sd(15)} damage to all enemies + a 3x3 blast (ends turn)`, needsBoard: true,
-    use() { enemies.forEach(e => { e.hp -= sd(15); }); checkEnemies(); pendingBlast = true; endTurn(); } },
+  { id: 'dmgAll', short: 'DMG', name: 'Damage All', desc: () => `${sd(25)} damage to every enemy`,
+    use() { enemies.forEach(e => { e.hp -= sd(25); }); checkEnemies(); } },
+  { id: 'snipe', short: 'SNIP', name: 'Snipe', desc: () => `${sd(70)} damage to the strongest enemy`,
+    use() { const t = strongest(); if (t) { t.hp -= sd(70); checkEnemies(); } } },
+  { id: 'execute', short: 'EXEC', name: 'Execute', desc: () => `${sd(50)} damage to the weakest enemy`,
+    use() { const t = weakest(); if (t) { t.hp -= sd(50); checkEnemies(); } } },
+  { id: 'drain', short: 'DRAIN', name: 'Drain', desc: () => `${sd(30)} damage to the strongest enemy, heal that much`,
+    use() { const t = strongest(); if (t) { const d = Math.min(t.hp, sd(30)); t.hp -= d; playerHP = Math.min(100, playerHP + d); checkEnemies(); } } },
+  { id: 'sacrifice', short: 'SACR', name: 'Sacrifice', desc: () => `Lose 5 HP, deal ${sd(90)} to the strongest enemy`,
+    use() { playerHP = Math.max(1, playerHP - 5); const t = strongest(); if (t) { t.hp -= sd(90); checkEnemies(); } } },
+  { id: 'meteor', short: 'METEO', name: 'Meteor', desc: () => `${sd(15)} damage to all enemies + a 3x3 blast`, needsBoard: true,
+    use() { enemies.forEach(e => { e.hp -= sd(15); }); checkEnemies(); pendingBlast = true; } },
   { id: 'delay', short: 'DLY', name: 'Delay', desc: '+2 to all enemy countdowns',
     use() { enemies.forEach(e => { e.cd = Math.min(9, e.cd + 2); }); rebuildEnemyUI(); } },
   { id: 'stun', short: 'STUN', name: 'Stun', desc: '+4 to the countdown of the enemy closest to attacking',
@@ -499,15 +502,17 @@ const SKILLS = [
     use(i) { if (!timerRunning) { charge[i] = SKILL_MAX; return; } timeLeft = Math.min(15, timeLeft + 5); } }, // refund if timer not armed
   { id: 'doubletime', short: '2TIME', name: 'Double Time', desc: 'Next turn has +5s',
     use() { timeBonus += 5; } },
-  { id: 'blast', short: '3x3', name: 'Blast 3x3', desc: 'Clear a random 3x3 area (ends turn)', needsBoard: true,
-    use() { pendingBlast = true; endTurn(); } },
-  { id: 'wipe', short: 'WIPE', name: 'Color Wipe', desc: 'Clear all tiles of the most common color (ends turn)', needsBoard: true,
-    use() { pendingWipe = true; endTurn(); } },
-  { id: 'quake', short: 'QUAKE', name: 'Earthquake', desc: 'Clear a random row (ends turn)', needsBoard: true,
-    use() { pendingLine = 'row'; endTurn(); } },
-  { id: 'bolt', short: 'BOLT', name: 'Lightning', desc: 'Clear a random column (ends turn)', needsBoard: true,
-    use() { pendingLine = 'col'; endTurn(); } },
-  { id: 'transmute', short: 'TRANS', name: 'Transmute', desc: 'Turn the least common color into the most common (ends turn)', needsBoard: true,
+  // Board skills queue a clear that resolves with the next board resolution;
+  // they no longer end the turn.
+  { id: 'blast', short: '3x3', name: 'Blast 3x3', desc: 'Clear a random 3x3 area', needsBoard: true,
+    use() { pendingBlast = true; } },
+  { id: 'wipe', short: 'WIPE', name: 'Color Wipe', desc: 'Clear all tiles of the most common color', needsBoard: true,
+    use() { pendingWipe = true; } },
+  { id: 'quake', short: 'QUAKE', name: 'Earthquake', desc: 'Clear a random row', needsBoard: true,
+    use() { pendingLine = 'row'; } },
+  { id: 'bolt', short: 'BOLT', name: 'Lightning', desc: 'Clear a random column', needsBoard: true,
+    use() { pendingLine = 'col'; } },
+  { id: 'transmute', short: 'TRANS', name: 'Transmute', desc: 'Turn the least common color into the most common', needsBoard: true,
     use() { transmute(); } },
   { id: 'shuffle', short: 'SHUF', name: 'Shuffle', desc: 'Shuffle the board (only before your first match)', needsBoard: true,
     use(i) { if (markedSet.size > 0) { charge[i] = SKILL_MAX; return; } shuffleBoard(); } }, // refund if mid-turn
@@ -530,7 +535,6 @@ function transmute() {
       board[Math.floor(k / COLS)][k % COLS].sprite.alpha = 0.55;
     }
   }
-  endTurn();
 }
 let loadout = ['dmgAll', 'delay', 'heal', 'blast', 'snipe']; // one skill id per color slot
 
@@ -546,6 +550,42 @@ window.addEventListener('keydown', e => {
   const i = '12345'.indexOf(e.key);
   if (i >= 0) useSkill(i);
 });
+
+// ---- autopilot: while toggled, plays a matching swap every 100ms ----
+// Same acceptance rule as doSwap: the swap must create a FRESH match (not one
+// already marked), otherwise doSwap would revert it and end the turn.
+function findSwap() {
+  const dirs = [[0, 1], [1, 0], [1, 1], [1, -1]]; // each unordered pair once
+  for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) {
+    for (const [dr, dc] of dirs) {
+      const r2 = r + dr, c2 = c + dc;
+      if (!inb(r2, c2)) continue;
+      // Mirror doSwap exactly (marks move with tiles), else the probe can
+      // accept a swap doSwap rejects -> revert would end the turn early.
+      swapCells(r, c, r2, c2);
+      swapMarked(KEY(r, c), KEY(r2, c2));
+      const ok = [...findMatches()].some(k => !markedSet.has(k));
+      swapMarked(KEY(r, c), KEY(r2, c2));
+      swapCells(r, c, r2, c2);
+      if (ok) return [r, c, r2, c2];
+    }
+  }
+  return null;
+}
+
+let auto = false;
+const autoBtn = document.getElementById('autoBtn');
+autoBtn.onclick = () => {
+  auto = !auto;
+  autoBtn.textContent = `Auto: ${auto ? 'on' : 'off'}`;
+};
+setInterval(() => {
+  if (!auto || phase !== 'player' || swapping) return;
+  const mv = findSwap();
+  if (mv) doSwap(...mv);
+  else if (markedSet.size === 0) shuffleBoard(); // dead board before first match
+  // mid-turn with no fresh match: leave it, the armed timer ends the turn
+}, 100);
 
 // ---- HUD ----
 const hpBar = new PIXI.Graphics();
@@ -634,7 +674,11 @@ function rebuildEnemyUI() {
   let x = (560 - (enemies.length * w + (enemies.length - 1) * gap)) / 2;
   for (const e of enemies) {
     const g = new PIXI.Container();
-    g.x = x; g.y = 62;
+    // Card size tracks current HP within this wave: biggest = most HP left.
+    const s = hpSpread ? 0.9 + 0.2 * (e.hp - minHp) / (maxHp - minHp) : 1;
+    g.pivot.set(w / 2, h / 2); // scale around the card center, layout stays put
+    g.scale.set(s);
+    g.x = x + w / 2; g.y = 62 + h / 2;
     const border = e.cd <= 1 ? 0xff5555
       : hpSpread && e.hp === maxHp ? 0xffd700
       : hpSpread && e.hp === minHp ? 0xdddddd : 0x555577;

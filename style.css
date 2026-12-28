@@ -24,8 +24,9 @@ body {
   line-height: 1.5;
   text-align: center;
 }
-#bagBtn {
+#bagBtn, #autoBtn {
   margin-top: 10px;
+  margin-left: 6px;
   padding: 8px 18px;
   background: #2a2a44;
   color: #fff;
@@ -55,7 +56,8 @@ body {
   width: 520px;
   max-width: 92vw;
   max-height: 60vh;
-  overflow: auto;
+  display: flex;
+  flex-direction: column; /* only the skill list scrolls; Close stays visible */
   color: #cccce0;
   font-size: 13px;
 }
@@ -66,6 +68,9 @@ body {
   grid-template-columns: 1fr 1fr;
   gap: 8px;
   margin: 12px 0;
+  overflow: auto;
+  flex: 1;
+  min-height: 0;
 }
 .skillCard {
   background: #2a2a44;
