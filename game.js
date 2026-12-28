@@ -5,8 +5,9 @@
 // a 10s timer. Chain matches (8-direction swaps, matches in any direction);
 // the marked set is exactly the matches on the board, recalculated after
 // every swap (drag a tile out and its match breaks). The turn ends on timeout
-// or a swap that leaves no match, then the board resolves: clear -> gravity
-// -> cascade clears. Cleared tiles deal damage and charge the 5 color slots.
+// or a failed swap (one forming no new match), then the board resolves:
+// clear -> gravity -> cascade clears. Cleared tiles deal damage and charge
+// the 5 color slots.
 // Skills are untied from colors: a slot charges from its color's tiles, and
 // the player assigns any skill from the bag to any slot.
 //
@@ -303,10 +304,10 @@ async function doSwap(r1, c1, r2, c2) {
     tw(board[r2][c2].sprite, { x: sx(c2), y: sy(r2) }, 0.12),
   ]);
   const matches = findMatches();
-  if (matches.size === 0) {
-    // No match anywhere after the swap: swap back with marks untouched. Once
-    // the timer is armed this also ends the turn; before the first match the
-    // turn just waits on.
+  // Failed swap: no newly-matched tile (matchedSet is still pre-swap here).
+  // Swap back with marks untouched; once the timer is armed this ends the
+  // turn on the spot. Before the first match the turn just waits on.
+  if (![...matches].some(k => !markedSet.has(k))) {
     swapCells(r1, c1, r2, c2);
     await Promise.all([
       tw(board[r1][c1].sprite, { x: sx(c1), y: sy(r1) }, 0.12),
